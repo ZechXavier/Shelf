@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Shelf settings palette, dark mode (OLED pure black).
+  Page #000000, cards #1C1C1E, accent blue #42A5F5.
+-->
+<resources>
+    <color name="shelf_page_bg">#000000</color>
+    <color name="shelf_card_bg">#1C1C1E</color>
+    <color name="shelf_text_primary">#FFFFFF</color>
+    <color name="shelf_text_secondary">#9E9E9E</color>
+    <color name="shelf_divider">#2C2C2E</color>
+    <color name="shelf_accent">#42A5F5</color>
+    <color name="shelf_danger">#FF453A</color>
+    <color name="shelf_grey">#636366</color>
+</resources>

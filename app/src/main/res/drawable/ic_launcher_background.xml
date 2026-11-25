@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Shelf launcher icon background, light variant: pale blue-gray vertical
+  gradient, top #F4F7FB -> bottom #E8EEF4 (matches icon-preview-a-light.png).
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:endColor="#E8EEF4"
+        android:startColor="#F4F7FB"
+        android:type="linear" />
+</shape>

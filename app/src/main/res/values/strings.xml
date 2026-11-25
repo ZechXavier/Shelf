@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Shelf</string>
+    <string name="settings_subtitle">仿 iOS 资源库 · 独立模块</string>
+    <string name="xposed_description">Shelf：在桌面最后一页继续左滑进入仿 iOS 资源库（独立抽取自 ONEXTBox，仅此一个功能）</string>
+    <string name="settings_intro">在桌面最后一页继续左滑进入资源库，应用按分类排列，支持标准模式和抽屉模式。此功能在上游标注为实验性。</string>
+    <string name="settings_toggle">启用仿 iOS 资源库</string>
+    <string name="settings_saved_on">已开启。下次启动桌面进程后生效（见下方说明）。</string>
+    <string name="settings_saved_off">已关闭。下次启动桌面进程后，资源库入口消失。</string>
+    <string name="settings_save_failed">保存失败，请重试。</string>
+    <string name="settings_sync_failed">同步到框架失败，请重试</string>
+    <string name="settings_framework_on">框架侧开关：开</string>
+    <string name="settings_framework_off">框架侧开关：关</string>
+    <string name="settings_framework_unknown">框架侧开关：未知（框架服务未连接）</string>
+    <string name="settings_framework_unknown_empty">框架侧开关：未知（框架里还没有开关值）</string>
+    <string name="settings_scope">作用域：在 LSPosed / Vector 中启用本模块，并只勾选 com.android.launcher（系统桌面）。不要勾选其他应用。</string>
+    <string name="settings_restart">开关改动后不会立即生效：在 LSPosed 里对本模块点“重启作用域”，或重启手机；桌面进程重启后新开关才生效。</string>
+    <string name="settings_about">来源：本模块的资源库功能源自 MiToverG422/ONEXTBox（GPL-3.0，commit 0e7eaaa），为独立抽取的衍生作品，仅含仿 iOS 资源库一个功能。完整许可见应用内的 LICENSE 与 NOTICE.md。</string>
+    <string name="settings_version">版本 %1$s（dev.roy.applibrary）</string>
+</resources>

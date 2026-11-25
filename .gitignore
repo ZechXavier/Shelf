@@ -1,0 +1,19 @@
+# Android / Gradle
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/captures
+.externalNativeBuild
+.cxx
+app/build/
+local.properties
+
+# Sandbox-only offline build leftovers (not part of the project)
+local-repo/
+local-repo.init.gradle
+gradle-truststore.jks
+*.jks
+*.keystore
