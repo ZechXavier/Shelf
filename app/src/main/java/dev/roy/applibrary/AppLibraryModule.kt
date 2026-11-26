@@ -32,6 +32,8 @@ class AppLibraryModule : XposedModule() {
     private var savedSourceDir: String? = null
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
+        // Quarantined release: no host Context, provider handshake, prefs listener or hooks.
+        if (BuildConfig.ROUTE2_LIBRARY_BUILD) return
         ModernHookRuntime.attach(this)
         if (param.isSystemServer) return
         runCatching {
@@ -51,6 +53,7 @@ class AppLibraryModule : XposedModule() {
     }
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
+        if (BuildConfig.ROUTE2_LIBRARY_BUILD) return
         if (param.packageName != LAUNCHER_PACKAGE) return
         if (Application.getProcessName() != LAUNCHER_PACKAGE) return
         savedLoader = param.classLoader
@@ -79,6 +82,8 @@ class AppLibraryModule : XposedModule() {
     }
 
     private fun tryInstall() {
+        // Keep this guard even for a future callback added independently of onPackageReady.
+        if (BuildConfig.ROUTE2_LIBRARY_BUILD) return
         synchronized(installLock) {
             if (installed.get()) {
                 FeatureConfig.reportStatus(FeatureConfig.STATUS_INSTALLED, "")
@@ -101,9 +106,7 @@ class AppLibraryModule : XposedModule() {
             }
             // Exclusive binary choice: the probe must see untouched native instances. Never
             // fall back to the legacy clone if the observer cannot resolve this host profile.
-            val failure = if (BuildConfig.ROUTE2_LIBRARY_BUILD) {
-                dev.roy.applibrary.lsp.route2.Route2LibraryHook.install(loader)
-            } else if (BuildConfig.ROUTE2_OBSERVE_ONLY) {
+            val failure = if (BuildConfig.ROUTE2_OBSERVE_ONLY) {
                 dev.roy.applibrary.lsp.route2.Route2Observer.install(loader)
             } else {
                 savedSourceDir?.let { sourceDir ->

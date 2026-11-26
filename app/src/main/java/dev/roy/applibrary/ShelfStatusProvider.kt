@@ -29,6 +29,8 @@ import dev.roy.applibrary.lsp.ShelfDebugCapture
  * is restarted or killed, isBinderAlive() immediately turns false!
  */
 class ShelfStatusProvider : ContentProvider() {
+    internal class MissingHeartbeat : IllegalStateException()
+    internal class CommandRejected : IllegalStateException()
 
     override fun onCreate(): Boolean = true
 
@@ -134,12 +136,12 @@ class ShelfStatusProvider : ContentProvider() {
 
         private fun debugCommand(code: Int): String? {
             val token = synchronized(lock) { launcherBinder?.takeIf { it.isBinderAlive } }
-                ?: error("Launcher not connected")
+                ?: throw MissingHeartbeat()
             val input = Parcel.obtain()
             val output = Parcel.obtain()
             try {
                 input.writeInterfaceToken(DEBUG_DESCRIPTOR)
-                check(token.transact(code, input, output, 0)) { "Launcher rejected debug command" }
+                if (!token.transact(code, input, output, 0)) throw CommandRejected()
                 output.readException()
                 return if (code == STOP_AND_READ) output.readString() else null
             } finally {

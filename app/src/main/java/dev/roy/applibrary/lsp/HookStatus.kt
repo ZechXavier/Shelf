@@ -20,10 +20,10 @@ object HookStatus {
     ): String {
         if (pendingRestart && alive) {
             val pidText = if (pid > 0) " · PID $pid" else ""
-            return "桌面端状态：配置已变更，请点击右上角重启桌面作用域$pidText"
+            return "桌面端状态：配置已变更，请在 LSPosed / Vector 中手动重启桌面作用域$pidText"
         }
         if (status == null && !alive) {
-            return "桌面端状态：等待桌面进程连接（若已开启请点击右上角重启作用域）"
+            return "桌面端状态：等待桌面进程连接；若作用域未加载，请在框架管理器确认配置或手动重启"
         }
         val timeText = if (timeMillis > 0L) {
             SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(timeMillis))

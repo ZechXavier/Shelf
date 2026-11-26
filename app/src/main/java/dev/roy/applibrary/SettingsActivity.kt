@@ -295,8 +295,8 @@ class SettingsActivity : Activity() {
                 dp(44),
             )
         }
-        val powerBtn = createTopActionButton(R.drawable.ic_power, "重启桌面作用域") {
-            showRestartScopeDialog()
+        val powerBtn = createTopActionButton(R.drawable.ic_home, "打开系统桌面") {
+            openSystemDesktop()
         }
         val infoBtn = createTopActionButton(R.drawable.ic_info_circle, "关于与说明") {
             showAboutDialog()
@@ -471,13 +471,13 @@ class SettingsActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         switchTextCol.addView(TextView(this).apply {
-            text = if (BuildConfig.ROUTE2_LIBRARY_BUILD) "启用末页原生分类入口（功能原型）" else getString(R.string.settings_toggle)
+            text = if (BuildConfig.ROUTE2_LIBRARY_BUILD) "末页分类入口已隔离" else getString(R.string.settings_toggle)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTextColor(p.textPrimary)
             setTypeface(typeface, Typeface.BOLD)
         })
         switchTextCol.addView(TextView(this).apply {
-            text = if (BuildConfig.ROUTE2_LIBRARY_BUILD) "到桌面最后一页，从屏幕中部继续往下一页滑。使用系统抽屉动画；本原型不接管白条、概览或应用返场。" else getString(R.string.settings_intro)
+            text = if (BuildConfig.ROUTE2_LIBRARY_BUILD) "这是无桌面 Hook 的隔离包，不提供末页入口；原有设置不会启用实验功能。" else getString(R.string.settings_intro)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(p.textSecondary)
             layoutParams = LinearLayout.LayoutParams(
@@ -486,7 +486,8 @@ class SettingsActivity : Activity() {
             ).apply { topMargin = dp(2) }
         })
         toggle = Switch(this).apply {
-            isChecked = prefs.getBoolean(FeatureConfig.KEY, false)
+            isEnabled = !BuildConfig.ROUTE2_LIBRARY_BUILD
+            isChecked = isEnabled && prefs.getBoolean(FeatureConfig.KEY, false)
             tintSwitch(this, p)
             setOnCheckedChangeListener { _, checked ->
                 if (!syncingToggle) saveFeatureState(checked)
@@ -551,6 +552,7 @@ class SettingsActivity : Activity() {
         featureCard.addView(thresholdHeader)
 
         thresholdSeekBar = SeekBar(this).apply {
+            isEnabled = !BuildConfig.ROUTE2_LIBRARY_BUILD
             max = 15
             progress = currentSec
             thumbTintList = ColorStateList.valueOf(p.accent)
@@ -573,12 +575,16 @@ class SettingsActivity : Activity() {
         featureCard.addView(thresholdSeekBar)
         featureCard.addView(createHairlineDivider())
         featureCard.addView(TextView(this).apply {
-            text = if (BuildConfig.ROUTE2_OBSERVE_ONLY) "路线二原生观察 · 开始 / 导出（不接管滑动）" else "交互调试日志 · 开始 / 导出"
+            text = when {
+                BuildConfig.ROUTE2_LIBRARY_BUILD -> "交互日志不可用（此包不注入桌面）"
+                BuildConfig.ROUTE2_OBSERVE_ONLY -> "路线二原生观察 · 开始 / 导出（不接管滑动）"
+                else -> "交互调试日志 · 开始 / 导出"
+            }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTextColor(p.accent)
             gravity = Gravity.CENTER_VERTICAL
             minHeight = dp(48)
-            setOnClickListener { showInteractionDebug() }
+            if (!BuildConfig.ROUTE2_LIBRARY_BUILD) setOnClickListener { showInteractionDebug() }
         })
 
         saveHintView = TextView(this).apply {
@@ -792,7 +798,13 @@ class SettingsActivity : Activity() {
                         }
                     } else Toast.makeText(this, "当前桌面进程没有录制记录", Toast.LENGTH_LONG).show()
                 }.onFailure {
-                    Toast.makeText(this, "未连接到支持诊断的桌面作用域。请检查模块是否已启用并加载了此版本。", Toast.LENGTH_LONG).show()
+                    val message = when (it) {
+                        is ShelfStatusProvider.MissingHeartbeat -> "尚无可用的桌面诊断连接；这不能判断 Home 窗口是否正常。"
+                        is android.os.DeadObjectException -> "诊断连接在调用中断开。"
+                        is ShelfStatusProvider.CommandRejected -> "桌面端未接受录制请求，可能功能已关闭或两端版本不同。"
+                        else -> "诊断请求失败，不能据此判断桌面作用域未加载。"
+                    }
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -853,6 +865,8 @@ class SettingsActivity : Activity() {
     }
 
     private fun pushToFramework(): Boolean {
+        // Never re-send a persisted enabled=true to an older host process during recovery.
+        if (BuildConfig.ROUTE2_LIBRARY_BUILD) return false
         val service = xposedService ?: run {
             syncFailed = true
             return false
@@ -887,6 +901,18 @@ class SettingsActivity : Activity() {
 
     private fun refreshStatus() {
         val p = palette
+        if (BuildConfig.ROUTE2_LIBRARY_BUILD) {
+            // This is a binary property. A framework link or cached binder cannot prove Home works,
+            // nor establish which module code an already running launcher loaded before an update.
+            heroCardContainer.background = roundedRect(p.heroInactiveBg, dpF(22))
+            heroWatermarkView.updateStrokeColor(withAlpha(p.textSecondary, 110))
+            heroStatusView.text = "路线二已隔离"
+            heroVersionView.text = "版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+            heroRootFrameworkView.text = "本包不注册任何桌面 Hook"
+            heroDesktopStatusView.text = "不监测桌面心跳；此页面不能确认旧进程是否已退出或 Home 是否恢复。"
+            saveHintView.text = "已保存的偏好保持不变，不向框架同步。"
+            return
+        }
         val remote = remotePrefsOrNull()
         val serviceBound = xposedService != null
         val switchOn = remote?.getBoolean(FeatureConfig.KEY, prefs.getBoolean(FeatureConfig.KEY, false))
@@ -957,10 +983,10 @@ class SettingsActivity : Activity() {
         heroVersionView.text = "版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
         heroRootFrameworkView.text = "Root与框架: $rootInfo · $frameworkName (API $apiVer)"
         heroDesktopStatusView.text = when {
-            pendingRestart && launcherAlive -> "桌面作用域: 配置已更改，请点击右上角重启桌面 (PID $launcherPid)"
+            pendingRestart && launcherAlive -> "桌面作用域: 配置已更改；若需重新加载，请在 LSPosed / Vector 中手动重启作用域 (PID $launcherPid)"
             launcherAlive && effectiveStatus == FeatureConfig.STATUS_INSTALLED -> "桌面作用域: 运行中 (PID $launcherPid · 实时心跳正常)"
             launcherAlive && effectiveStatus == FeatureConfig.STATUS_DISABLED -> "桌面作用域: 已连接 (PID $launcherPid · 开关关闭)"
-            serviceBound && switchOn -> "桌面作用域: 框架已就绪（返回桌面或点右上角重启即连接）"
+            serviceBound && switchOn -> "桌面作用域: 框架已就绪；右上角仅发送系统 HOME 请求"
             !switchOn -> "桌面作用域: 资源库开关未开启"
             else -> HookStatus.text(effectiveStatus, liveDetail, liveTime, launcherAlive, launcherPid, pendingRestart)
         }
@@ -1011,39 +1037,21 @@ class SettingsActivity : Activity() {
         }
     }
 
-    /**
-     * Top-right Power button action: confirm & force-stop / restart `com.android.launcher` scope.
-     */
-    private fun showRestartScopeDialog() {
-        AlertDialog.Builder(this)
-            .setTitle("重启桌面作用域")
-            .setMessage("即将通过 Root 权限强制重启系统桌面 (com.android.launcher)，所有开关与时间阈值改动将立即生效。是否继续？")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("立即重启") { _, _ ->
-                restartLauncherScope()
-            }
-            .show()
-    }
-
-    private fun restartLauncherScope() {
-        Toast.makeText(this, "正在重启系统桌面作用域...", Toast.LENGTH_SHORT).show()
-        rootExecutor.execute {
-            val cmd = "am force-stop ${AppLibraryModule.LAUNCHER_PACKAGE} || killall ${AppLibraryModule.LAUNCHER_PACKAGE} || pkill -f ${AppLibraryModule.LAUNCHER_PACKAGE}"
-            val code = runCatching {
-                val process = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
-                process.waitFor()
-            }.getOrDefault(-1)
-            uiHandler.post {
-                if (code == 0) {
-                    Toast.makeText(this, "系统桌面已重启，返回桌面即可生效", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, "重启命令执行失败 (exit=$code)，请检查 Root 授权或在 LSPosed 中重启作用域", Toast.LENGTH_LONG).show()
-                }
-                refreshStatus()
-                uiHandler.postDelayed({ refreshStatus() }, 1500L)
-            }
+    /** Sends Android's regular HOME intent. A successful call only means the request was sent. */
+    private fun openSystemDesktop() {
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        when (SystemHomeAction.send { startActivity(homeIntent) }) {
+            SystemHomeAction.Result.REQUEST_SENT -> Toast.makeText(
+                this,
+                "已发送系统 HOME 请求；这不代表原生桌面窗口已就绪。若需管理或重启 LSPosed / Vector 作用域，请到框架管理器手动操作。",
+                Toast.LENGTH_LONG,
+            ).show()
+            SystemHomeAction.Result.LAUNCH_FAILED -> Toast.makeText(
+                this, "系统 HOME 请求未能启动。", Toast.LENGTH_LONG,
+            ).show()
         }
     }
+
 
     private fun showAboutDialog() {
         val msg = buildString {

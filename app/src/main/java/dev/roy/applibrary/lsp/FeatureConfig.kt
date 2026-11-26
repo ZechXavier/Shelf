@@ -52,11 +52,18 @@ internal object FeatureConfig {
     @Volatile
     private var hostContext: Context? = null
 
-    @Volatile
-    private var lastReportedStatus: String? = null
-
-    @Volatile
-    private var lastReportedDetail: String = ""
+    private data class Report(val status: String, val detail: String)
+    @Volatile private var report: Report? = null
+    private val reports = DeferredStatus(java.util.concurrent.Executors.newSingleThreadExecutor { job ->
+        Thread(job, "Shelf-status").apply { isDaemon = true }
+    }) {
+        val ctx = hostContext
+        val cached = report
+        if (ctx != null && cached != null) ShelfStatusProvider.reportFromHook(
+            context = ctx, status = cached.status, detail = cached.detail,
+            enabled = enabled, thresholdMs = folderReturnThresholdMs,
+        )
+    }
 
     @Volatile
     var onEnabled: (() -> Unit)? = null
@@ -116,30 +123,14 @@ internal object FeatureConfig {
 
     /**
      * Report the hook install outcome back to the module app via ShelfStatusProvider
-     * (cross-process Binder heartbeat) and fallback SharedPreferences if writable.
+     * (cross-process Binder heartbeat). Prefer losing telemetry to blocking the host lifecycle.
      */
     fun reportStatus(status: String, detail: String) {
-        lastReportedStatus = status
-        lastReportedDetail = detail.take(200)
+        report = Report(status, detail.take(200))
         flushStatusToProvider()
-        runCatching {
-            prefs?.edit()
-                ?.putString(STATUS_KEY, status)
-                ?.putString(STATUS_DETAIL_KEY, lastReportedDetail)
-                ?.putLong(STATUS_TIME_KEY, System.currentTimeMillis())
-                ?.commit()
-        }
     }
 
     fun flushStatusToProvider() {
-        val ctx = hostContext ?: return
-        val st = lastReportedStatus ?: return
-        ShelfStatusProvider.reportFromHook(
-            context = ctx,
-            status = st,
-            detail = lastReportedDetail,
-            enabled = enabled,
-            thresholdMs = folderReturnThresholdMs,
-        )
+        if (hostContext != null && report != null) reports.signal()
     }
 }

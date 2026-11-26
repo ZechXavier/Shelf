@@ -5,8 +5,11 @@ plugins {
 }
 
 val route2ProbeBuild = providers.gradleProperty("shelfRoute2Probe").orNull == "true"
-val route2LibraryBuild = providers.gradleProperty("shelfRoute2Library").orNull == "true"
-require(!(route2ProbeBuild && route2LibraryBuild)) { "Only one route-two entrypoint may be active" }
+// On this branch a plain assemble must never silently produce the old clone.
+val legacyBuild = providers.gradleProperty("shelfLegacyClone").orNull == "true"
+val explicitLibrary = providers.gradleProperty("shelfRoute2Library").orNull == "true"
+require(listOf(route2ProbeBuild, legacyBuild, explicitLibrary).count { it } <= 1) { "Choose only one Shelf entrypoint" }
+val route2LibraryBuild = !route2ProbeBuild && !legacyBuild
 
 android {
     namespace = "dev.roy.applibrary"
@@ -16,8 +19,9 @@ android {
         applicationId = "dev.roy.applibrary"
         minSdk = 35
         targetSdk = 36
-        versionCode = when { route2LibraryBuild -> 17; route2ProbeBuild -> 14; else -> 13 }
-        versionName = when { route2LibraryBuild -> "1.5.0-route2-entry.3"; route2ProbeBuild -> "1.5.0-route2-probe.1"; else -> "1.5.0-interaction-debug.1" }
+        // Recovery baseline: the route-two library artifact deliberately has *no* host hooks.
+        versionCode = when { route2LibraryBuild -> 18; route2ProbeBuild -> 14; else -> 13 }
+        versionName = when { route2LibraryBuild -> "1.5.0-route2-contained.1"; route2ProbeBuild -> "1.5.0-route2-probe.1"; else -> "1.5.0-interaction-debug.1" }
         buildConfigField("boolean", "ROUTE2_LIBRARY_BUILD", route2LibraryBuild.toString())
         buildConfigField("boolean", "ROUTE2_OBSERVE_ONLY", route2ProbeBuild.toString())
         buildConfigField("long", "APP_BUILD_TIMESTAMP", "${System.currentTimeMillis()}L")
