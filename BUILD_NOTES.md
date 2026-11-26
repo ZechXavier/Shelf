@@ -631,3 +631,52 @@ Gemini 这一版的改动（针对用户在真机上遇到的两个具体问题�
   `enforcePanelAndHideWorkspace` / `isNativeDrawerController`。
 - 单测仍为 7 个（0 失败），与 v1.1.0 相同；v1.3.0 的两处修复均无新增单测，
   须以 PME110 真机测试为准。
+
+## v1.5.0（2026-11-26，Gemini 改版 + 本地合入修正）
+
+来源：用户让 Gemini 在 v1.3.0 基础上改了两轮（中间 v1.4.0 未发来），
+以源码 zip + patch 形式发来。patch 是 v1.5.0 对 v1.4.0 的增量（4 个文件），
+zip 是 v1.5.0 全树（以 zip 为准合入）。与 v1.3.0 相同：zip 基于 Gemini 原始树，
+不含此前合入时的修正，须逐项恢复（见下）。
+
+Gemini 这一版的改动（一个新功能 + 一处交互重做，均有截图依据）：
+
+- **截图 2451：子文件夹内上滑底部小白条，文件夹瀑布掉落到空白模糊屏**：
+  拦截 `CategoryFolder.closeQuitAllApp`，子文件夹打开时改为平滑缩放关闭回
+  2×2 分类卡片（`animateCloseSubFolderToGrid` → Panel `animateCloseOpenSubFolder`：
+  先恢复分类网格与搜索条可见、清掉文件夹背景 blur，再调文件夹 `close(true)` /
+  `animateClosed()`，失败时立即关闭）。新增底部手势条上滑检测
+  （`handleBottomBarSwipeForOpenSubFolder`：底部 56dp 区域起手、上滑超 slop 即触发）；
+  返回手势与 Home 手势在子文件夹打开时也先缩放关闭文件夹（Home 手势用 1ms
+  假 ValueAnimator 补发 listener 回调）。
+- **主网格下拉搜索改为即时触发**：旧的 `pullSearchTouchListener`（挂在
+  RecyclerView 上，等 ACTION_UP、要拉 96dp，常被子卡片吞掉 ACTION_DOWN）
+  改为 `handlePullToSearchTouch`，直接从 `Launcher.dispatchTouchEvent` 接管，
+  下拉超 52dp（`PULL_TO_SEARCH_DP` 96→52）且以竖向为主时在 ACTION_MOVE 中
+  立即 `openSearch()`（如 iOS Spotlight 下拉搜索）。`findSearchContainer` 改为
+  按 `onSearchBarClick` 方法存在性匹配（不再卡死类名），`openSearch` 失败时
+  回退到直接点击搜索条视图。
+- v1.4.0 的改动只在 Hooker/Rules/Panel 内，未单独发来，未逐项核对。
+
+合入时做的修正（Gemini 原版不含，与 v1.1.0/v1.3.0 相同的一套）：
+
+1. `SettingsActivity.kt` 两处字符串内真实换行改 `\n`（第三次出现）。
+2. `ModernHookRegistry.kt` 的 `MethodUnhooker` 改回 `HookHandle`（第三次出现）。
+3. `FeatureConfig.currentFolderThresholdMs()` 再次缺失，重新补上读取器（第三次）。
+4. `module.prop` 补回 `exceptionMode=protective`；`build.yml` 修正为
+   `:app:testDebugUnitTest`（去掉掩盖失败的 `||` 兜底）；`.gitignore` 补回
+   沙箱排除段。
+5. 本轮新增引用（`findOpenPanelFolder` / `forceFullScreenWallpaperBlur` /
+   `closeFolderImmediatelyForExpiredReturn` / `ViewCompat` / `WindowInsetsCompat`
+   等）均已在树内定义或 import，无需补。
+
+构建结果（沙箱离线构建，2026-11-26）：
+
+- `testDebugUnitTest` + `assembleDebug` BUILD SUCCESSFUL（5m 1s，本次偏慢），APK
+  `app-debug.apk` 8,387,125 字节，md5 `0888d4a3a73a68b2fd41e0e5725782f3`，
+  versionCode 9 / versionName 1.5.0。dex 内已核实含 `animateCloseOpenSubFolder` /
+  `handlePullToSearchTouch` / `handleBottomBarSwipeForOpenSubFolder`。
+- 单测仍为 7 个（0 失败）；新功能无新增单测，须以 PME110 真机测试为准。
+- 构建前发现 `/tmp/repo-local-repo.init.gradle` 已被清理，从
+  `app-library/local-repo.init.gradle` 重新复制了一份（该文件不在仓库内，
+  下次构建若 /tmp 又被清，同样处理）。

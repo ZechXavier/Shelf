@@ -178,7 +178,7 @@ internal object LauncherCategoryPageRules {
 
     fun settleDuration(nativeDuration: Int): Long = nativeDuration.coerceIn(120, 420).toLong()
 
-    const val PULL_TO_SEARCH_DP = 96
+    const val PULL_TO_SEARCH_DP = 52
 
     fun pullToSearchThresholdPx(density: Float): Int {
         val scale = density.takeIf { it.isFinite() && it > 0f } ?: 1f

@@ -616,10 +616,23 @@ internal object LauncherCategoryPageHooker {
             install(categoryFolder.getDeclaredMethod("closeQuitAllApp", Boolean::class.javaPrimitiveType)) { chain ->
                 val folder = chain.thisObject as ViewGroup
                 val session = sessions.values.firstOrNull { it.isPanelFolder(folder) }
-                if (session?.shouldKeepExpandedFolder(folder) == true) {
+                    ?: return@install chain.proceed()
+                if (session.shouldKeepExpandedFolder(folder)) {
                     HookLog.d(TAG, "Category folder retained for app return (within threshold)")
+                    return@install null
+                }
+                // CRITICAL FIX for `2451.jpg` ("Swiping up the bottom gesture bar causes the subfolder to
+                // drop like a waterfall into a blank blurred background, then pop the App Library back in"):
+                // `closeQuitAllApp` is ColorOS's "drop folder down like a waterfall and quit AllApps" animation!
+                // When the user swipes up the bottom bar inside an open App Library subfolder, they want the
+                // subfolder to smoothly zoom-close back into its 2x2 category card on the App Library page!
+                val animate = (chain.getArg(0) as? Boolean) ?: true
+                if (animate && session.animateCloseSubFolderToGrid(folder)) {
+                    HookLog.d(TAG, "Redirected closeQuitAllApp -> smooth zoom-close back to category card")
                     null
-                } else chain.proceed()
+                } else {
+                    chain.proceed()
+                }
             }
             install(categoryFolder.getDeclaredMethod("closeComplete", Boolean::class.javaPrimitiveType)) { chain ->
                 val folder = chain.thisObject as ViewGroup
@@ -713,7 +726,16 @@ internal object LauncherCategoryPageHooker {
                                 return@install res
                             }
                         }
-                        if (session.shouldHoldPanelOnReturn && (name == "setProgress" || name == "setAlphas")) {
+                        if (session.shouldHoldPanelOnReturn && name == "setProgress" && chain.args.size == 1 && chain.args[0] is Float) {
+                            // CRITICAL ROOT-CAUSE FIX for `2449.jpg` (missing blur) and `2450.jpg` (half-icon Y offset):
+                            // In AllAppsTransitionController, progress=0f is ALL_APPS (0px Y-shift, 100% blur),
+                            // whereas progress=1f is NORMAL (shifted down by mShiftRange, 0% blur).
+                            // Force progress=0f during app return so the panel never shifts vertically and wallpaper blur never drops!
+                            val res = api.panelModeScope.withDrawer { chain.proceed(arrayOf(0f)) }
+                            session.enforcePanelAndHideWorkspace()
+                            return@install res
+                        }
+                        if (session.shouldHoldPanelOnReturn && name == "setAlphas") {
                             val res = api.panelModeScope.withDrawer { chain.proceed() }
                             session.enforcePanelAndHideWorkspace()
                             return@install res
@@ -1182,6 +1204,18 @@ internal object LauncherCategoryPageHooker {
                 releaseTracker()
                 return false
             }
+            // Pull-down-to-search on the App Library main category page:
+            if (direction == null && panel?.handlePullToSearchTouch(event, cancelOriginal) == true) {
+                candidate = null
+                releaseTracker()
+                return true
+            }
+            // Bottom-bar upward swipe while a subfolder is open -> zoom-close subfolder back to category card!
+            if (direction == null && handleBottomBarSwipeForOpenSubFolder(event, cancelOriginal)) {
+                candidate = null
+                releaseTracker()
+                return true
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     if (launchedFromPanel && hasActivePanel && api.getState.invoke(manager) === allApps &&
@@ -1557,10 +1591,74 @@ internal object LauncherCategoryPageHooker {
             }
         }
 
+        private var subFolderBottomSwipeActive = false
+        private var subFolderSwipeDownX = 0f
+        private var subFolderSwipeDownY = 0f
+        private var subFolderSwipeTriggered = false
+
+        /**
+         * Detects a bottom gesture-bar ("小白条") upward swipe while a panel `CategoryFolder` is open,
+         * and closes the subfolder with its standard zoom-back-to-card animation instead of letting
+         * ColorOS run the waterfall drop to a blank blur screen (`2451.jpg`).
+         */
+        private fun handleBottomBarSwipeForOpenSubFolder(event: MotionEvent, cancelOriginal: () -> Unit): Boolean {
+            val openFolder = panel?.findOpenPanelFolder()
+            if (openFolder == null) {
+                subFolderBottomSwipeActive = false
+                subFolderSwipeTriggered = false
+                return false
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    subFolderSwipeTriggered = false
+                    val location = IntArray(2)
+                    apps.getLocationOnScreen(location)
+                    val bottom = location[1] + apps.height
+                    val inset = ViewCompat.getRootWindowInsets(apps)?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+                    val region = maxOf(inset, (56f * apps.resources.displayMetrics.density).toInt())
+                    subFolderBottomSwipeActive = event.rawY >= bottom - region && event.rawY <= bottom
+                    if (subFolderBottomSwipeActive) {
+                        subFolderSwipeDownX = event.rawX
+                        subFolderSwipeDownY = event.rawY
+                    }
+                    return false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!subFolderBottomSwipeActive || subFolderSwipeTriggered) return subFolderSwipeTriggered
+                    val dy = subFolderSwipeDownY - event.rawY
+                    val dx = event.rawX - subFolderSwipeDownX
+                    if (dy > slop * 1.15f && dy > abs(dx) * 1.1f) {
+                        subFolderSwipeTriggered = true
+                        cancelOriginal()
+                        animateCloseSubFolderToGrid(openFolder)
+                        return true
+                    }
+                    return false
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val handled = subFolderSwipeTriggered
+                    subFolderBottomSwipeActive = false
+                    subFolderSwipeTriggered = false
+                    return handled
+                }
+            }
+            return false
+        }
+
+        fun animateCloseSubFolderToGrid(folder: ViewGroup): Boolean {
+            returningFolder = null
+            return panel?.animateCloseOpenSubFolder(folder) == true
+        }
+
         fun handleBack(): Boolean {
-            if (!openedFromEdge || ownsGesture || api.getState.invoke(manager) !== allApps || isSearching() ||
-                api.topView(activity) != null || !showingCategoryTab()
-            ) return false
+            if (!openedFromEdge || ownsGesture || api.getState.invoke(manager) !== allApps) return false
+            // If a subfolder is open in the App Library, back gesture should zoom-close the subfolder
+            // back to the 2x2 category card (never waterfall-drop to blank blur)!
+            val openFolder = panel?.findOpenPanelFolder()
+            if (openFolder != null) {
+                return animateCloseSubFolderToGrid(openFolder)
+            }
+            if (isSearching() || api.topView(activity) != null || !showingCategoryTab()) return false
             direction = Direction.Exit
             begin(Direction.Exit)
             settle(true, 0f)
@@ -1569,9 +1667,22 @@ internal object LauncherCategoryPageHooker {
 
         fun handleHomeDestination(state: Any?, listener: Animator.AnimatorListener?): Boolean {
             if (state !== normal || !hasActivePanel || !openedFromEdge || changingState || ownsGesture ||
-                api.getState.invoke(manager) !== allApps || api.topView(activity) != null
+                api.getState.invoke(manager) !== allApps
             ) return false
-            // Never trigger a horizontal exit to home if we are returning from a launched app!
+            // If a subfolder is currently open when the user swipes up the bottom bar (Home gesture),
+            // zoom-close the subfolder back into the App Library category card instead of waterfall-dropping
+            // or exiting straight to the desktop!
+            val openFolder = panel?.findOpenPanelFolder()
+            if (openFolder != null) {
+                animateCloseSubFolderToGrid(openFolder)
+                runCatching {
+                    val dummy = ValueAnimator.ofFloat(0f, 1f).setDuration(1L)
+                    listener?.onAnimationStart(dummy)
+                    listener?.onAnimationEnd(dummy)
+                }
+                return true
+            }
+            if (api.topView(activity) != null) return false
             if (launchedFromPanel) return false
             direction = Direction.Exit
             nativeHomeExit = true
@@ -1705,7 +1816,7 @@ internal object LauncherCategoryPageHooker {
                 val outerCard = returningFolderIcon ?: panel?.resolveOuterFolderIcon(folder, launchedIconView)
                 panel?.closeFolderImmediatelyForExpiredReturn(folder)
                 returningFolder = null
-                val gridTarget = panel?.resolveValidReturnTargetOnGrid(outerCard, launchedAppTag)
+                val gridTarget = panel?.resolveValidReturnTargetOnGrid(outerCard, launchedIconView, launchedAppTag)
                 if (gridTarget != null) {
                     HookLog.d(TAG, "Return target: closed subfolder -> outer category card (elapsed=${elapsed}ms > ${threshold}ms)")
                     return gridTarget
@@ -1713,11 +1824,19 @@ internal object LauncherCategoryPageHooker {
             }
 
             // Direct launch from 2x2 category card on the main App Library grid (no expanded subfolder)
+            val outerGridTarget = panel?.resolveValidReturnTargetOnGrid(
+                returningFolderIcon ?: panel?.resolveOuterFolderIcon(null, launchedIconView ?: nativeMatch),
+                launchedIconView,
+                launchedAppTag ?: nativeMatch?.tag,
+            )
+            if (outerGridTarget != null && outerGridTarget.isAttachedToWindow) {
+                HookLog.d(TAG, "Return target: exact 2x2 category card quadrant slot")
+                return outerGridTarget
+            }
             val directClicked = launchedIconView?.takeIf { it.isAttachedToWindow && isPanelView(it) }
             if (directClicked != null) {
                 directClicked.visibility = View.VISIBLE
                 directClicked.alpha = 1f
-                HookLog.d(TAG, "Return target: direct 2x2 category card icon")
                 return directClicked
             }
             if (nativeMatch != null && nativeMatch.isAttachedToWindow && isPanelView(nativeMatch)) {
@@ -1725,8 +1844,7 @@ internal object LauncherCategoryPageHooker {
                 nativeMatch.alpha = 1f
                 return nativeMatch
             }
-            val fallbackCard = panel?.resolveValidReturnTargetOnGrid(returningFolderIcon, launchedAppTag)
-            return fallbackCard ?: nativeMatch
+            return nativeMatch
         }
 
         fun syncStore(source: Any) { panel?.syncStore(source) }
