@@ -43,6 +43,9 @@ internal object FeatureConfig {
     @Volatile
     var folderReturnThresholdMs: Long = DEFAULT_FOLDER_RETURN_THRESHOLD_MS
 
+    /** Read accessor used by the hook side (v1.3.0 Rules/Hooker call this). */
+    fun currentFolderThresholdMs(): Long = folderReturnThresholdMs
+
     @Volatile
     private var prefs: SharedPreferences? = null
 

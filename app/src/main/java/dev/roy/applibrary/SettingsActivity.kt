@@ -243,9 +243,36 @@ class SettingsActivity : Activity() {
 
     private fun buildContentView() {
         val p = palette
+        // Read actual status bar height + display cutout inset so the top-right
+        // Power & Info buttons never overlap the phone's status bar (Screenshot 2434 fix).
+        val statusBarResId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val fallbackStatusInset = if (statusBarResId > 0) resources.getDimensionPixelSize(statusBarResId) else dp(36)
+        val topSafePadding = maxOf(fallbackStatusInset, dp(32)) + dp(10)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(12), dp(18), dp(28))
+            setPadding(dp(18), topSafePadding, dp(18), dp(28))
+            setOnApplyWindowInsetsListener { v, windowInsets ->
+                val statusTop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    windowInsets.getInsets(
+                        android.view.WindowInsets.Type.statusBars() or
+                            android.view.WindowInsets.Type.displayCutout()
+                    ).top
+                } else {
+                    @Suppress("DEPRECATION")
+                    windowInsets.systemWindowInsetTop
+                }
+                val navBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    windowInsets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                } else {
+                    @Suppress("DEPRECATION")
+                    windowInsets.systemWindowInsetBottom
+                }
+                val resolvedTop = maxOf(statusTop, fallbackStatusInset, dp(32)) + dp(10)
+                val resolvedBottom = maxOf(navBottom, dp(16)) + dp(20)
+                v.setPadding(dp(18), resolvedTop, dp(18), resolvedBottom)
+                windowInsets
+            }
         }
 
         // 1. Top Action Bar Row (Right-aligned Power Button + Info Button, LuckyTool Reborn style)

@@ -575,3 +575,59 @@ Gemini 这一版的主要改动（以 zip 的 README 与代码为准）：
 - `local-repo.init.gradle` 与 `local.properties` 不在仓库内，构建时从
   `~/workspace/ios-applibrary-module/app-library/local-repo.init.gradle` 取用，
   SDK 用 `ANDROID_HOME=~/workspace/OmniCam-Muse-build/toolchain/android-sdk`。
+
+## v1.3.0（2026-11-26，Gemini 改版 + 本地合入修正）
+
+来源：用户让 Gemini 在 v1.1.0 基础上改了两轮（中间有个未发来的 v1.2.0），
+以源码 zip + patch 形式发来。patch 是 v1.3.0 对 v1.2.0 的增量（4 个文件），
+zip 是 v1.3.0 全树（以 zip 为准合入）。注意：zip 基于 Gemini 原始的 v1.1.0 树，
+不含 v1.1.0 合入时做的修正，合入时须逐项恢复（见下）。
+
+Gemini 这一版的改动（针对用户在真机上遇到的两个具体问题，均有截图编号）：
+
+- **截图 2438：从应用返回落到原生抽屉的空白「全部 | 分类」+「⋮」界面**：
+  Hooker 拦截 `updateCategoryTabVisibility` / `switchToTab`：面板视图上的调用
+  强制 `switchToTab(0)` → `switchToTab(1)` 并重布面板布局；原生 drawer 在面板
+  激活时调用则直接拦截并强制面板显示。过渡控制器（`uninterested` / `setState` /
+  `setStateWithAnimation` / `setProgress` / `setAlphas`）此前只拦截面板自己的
+  controller，现同时拦截原生 `drawerController`（新增 `isNativeDrawerController`）。
+  `resetToMainPageWhenSupportCategory` 在任一会话有激活面板时也不放行。
+  `Panel.lockPanelSurfaceVisible()` 加 `remapHandlers`、强制 drawer INVISIBLE +
+  alpha 0、每次重藏 5 个 tab 头视图、确保搜索条与分类 pager 可见并 `ensureCategories()`；
+  `deactivate()` 里恢复 `drawer.alpha = 1f`。
+- **静置后左滑多次回弹才进资源库**：
+  `Rules.canClaimSwipe` 删掉 400ms 按住时间限制；`isAtEntryEdge` 容差放宽到
+  `max(tolerance*4, 64)` 且已越过边缘也算在边缘，并处理 RTL；`entryPage` 在
+  current 已是最右页时回退到 current；`canStart` 的 slop 倍数 1.5→1.15、
+  横纵比 1.4→1.2；`shouldComplete` 的 fling 阈值限制在 150–750、完成距离
+  40%→22% 屏宽、加反向 fling 守卫；`settleDuration` 上限 600→420ms。
+  Hooker：首次 `begin()` 耗时 >24ms 时重置 VelocityTracker 防旧速度尖峰；
+  在最右页 ACTION_DOWN 时预创建并 `prepare()` 面板（消除 150ms 首帧卡顿）；
+  `atEntryEdge` 增加 currentPage == nextPage == entryPage 的静置判定；
+  `canShowCategories` 经 `needShowCategoryTab` 查询、默认 true。
+- **截图 2434**：设置页按状态栏高度 + 刘海 inset 算顶部安全边距，右上角
+  电源/信息按钮不再压状态栏（v1.2.0 的改动）。
+- `compileOptions` 加 `isCoreLibraryDesugaringEnabled = false`。
+
+合入时做的修正（Gemini 原版不含）：
+
+1. **编译错误 ×2**：`SettingsActivity.kt` 两处字符串内真实换行再次出现
+   （zip 基于 Gemini 原始 v1.1.0 树，v1.1.0 的修正被回退），改为 `\n`；
+   `ModernHookRegistry.kt` 的 `MethodUnhooker` 再次出现，改回 `HookHandle`。
+2. **新增编译错误**：v1.3.0 的 Rules 与 Hooker 共 7 处调用
+   `FeatureConfig.currentFolderThresholdMs()`，但该函数在 FeatureConfig 里
+   根本不存在（v1.2.0 改名时漏了定义）。补了一个读取器
+   `fun currentFolderThresholdMs(): Long = folderReturnThresholdMs`。
+3. `module.prop` 再次补回 `exceptionMode=protective`；`build.yml` 再次修正为
+   `:app:testDebugUnitTest`（去掉掩盖失败的 `||` 兜底）；`.gitignore` 再次补回
+   沙箱排除段。以上三项与 v1.1.0 合入时相同——Gemini 的树始终不含这些修正，
+   每版合入都须重做一遍。
+
+构建结果（沙箱离线构建，2026-11-26）：
+
+- `testDebugUnitTest` + `assembleDebug` BUILD SUCCESSFUL，APK
+  `app-debug.apk` 8,370,741 字节，md5 `fc2deff7e35d6de4474660da55c53bd6`，
+  versionCode 7 / versionName 1.3.0。dex 内已核实含 `currentFolderThresholdMs` /
+  `enforcePanelAndHideWorkspace` / `isNativeDrawerController`。
+- 单测仍为 7 个（0 失败），与 v1.1.0 相同；v1.3.0 的两处修复均无新增单测，
+  须以 PME110 真机测试为准。

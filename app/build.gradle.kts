@@ -12,8 +12,8 @@ android {
         applicationId = "dev.roy.applibrary"
         minSdk = 35
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.1.0"
+        versionCode = 7
+        versionName = "1.3.0"
         buildConfigField("long", "APP_BUILD_TIMESTAMP", "${System.currentTimeMillis()}L")
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -31,6 +31,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
+        isCoreLibraryDesugaringEnabled = false
     }
     buildFeatures {
         buildConfig = true
