@@ -158,10 +158,12 @@ internal object Route2LibraryHook {
         }
         val end = api.managerType.declaredMethods.single { it.name == "onStateTransitionEnd" && it.parameterCount == 1 && !it.isBridge }
         hook(end) { c ->
+            val s = if (Looper.myLooper() === Looper.getMainLooper()) {
+                windows.values.firstOrNull { it.manager === c.thisObject }
+            } else null
+            val observed = s?.visibleEntry
             val r = c.proceed()
-            if (Looper.myLooper() === Looper.getMainLooper()) safe {
-                windows.values.firstOrNull { it.manager === c.thisObject }?.afterNativeEnd()
-            }
+            if (s != null && observed != null) safe { s.afterNativeEnd(observed, c.getArg(0)) }
             r
         }
         FeatureConfig.onDisabled = { Handler(Looper.getMainLooper()).post { if (!FeatureConfig.enabled) windows.keys.toList().forEach(::detach) } }
@@ -204,22 +206,19 @@ internal object Route2LibraryHook {
         private val cfg = ViewConfiguration.get(a)
         private val id = ShelfDebugCapture.nextIdentity()
         private var handle: Route2NativeDriver.Handle? = null
-        private var visible = false
-        private var busy = false
-        private var retired = false
-        private var dead = false
-        private var transaction = 0L
+        private val session = Route2WindowSession()
         private var tracker: VelocityTracker? = null
         private var x = 0f; private var y = 0f
         var observedStream: Route2CallbackBoundary.Stream? = null
         var claimedStream: Route2CallbackBoundary.Stream? = null
         val router = Route2EdgeInput(::begin)
-        private fun log(e: Event, value: Long = 0, aux: Long = 0) = ShelfDebugCapture.record(e,id,transaction,value,aux)
+        private fun log(e: Event, value: Long = 0, aux: Long = 0, attempt: Route2WindowSession.Attempt? = session.active ?: session.entry) =
+            ShelfDebugCapture.record(e, id, attempt?.diagnosticId ?: 0, value, aux)
         private fun norm() = api.state.invoke(manager) === api.normal
         private fun appState() = api.state.invoke(manager) === api.apps
         fun report() {
             if (ShelfDebugCapture.isRecording()) safe {
-                log(Event.R2_LIBRARY_READY, slot.readiness().ordinal.toLong(), if (visible) 1 else 0)
+                log(Event.R2_LIBRARY_READY, slot.readiness().ordinal.toLong(), if (session.entry != null) 1 else 0)
             }
         }
         private fun nativeInteraction(): Boolean {
@@ -231,7 +230,7 @@ internal object Route2LibraryHook {
             return insets.isVisible(WindowInsets.Type.ime()) || api.searchAnimating.invoke(container) != false ||
                 api.colorAnimating.invoke(container) != false
         }
-        private fun blocked() = dead || retired || !a.hasWindowFocus() || a.isDestroyed ||
+        private fun blocked() = !session.eligible || !a.hasWindowFocus() || a.isDestroyed ||
             !api.supportedMode() || api.inTransition.invoke(manager) != false || nativeInteraction()
         private fun hit(root: View, nested: Boolean = false): Boolean {
             if (!root.isShown || root.alpha <= 0f || root.screenVisibleRect()?.contains(x.toInt(),y.toInt()) != true) return false
@@ -243,73 +242,99 @@ internal object Route2LibraryHook {
             return true
         }
         private fun candidate(): Direction? {
-            if (busy || blocked()) return null
-            if (visible && !appState()) return null // Input classification never writes native page state.
-            if (!visible && norm()) {
+            if (blocked()) return null
+            val hasLibrary = session.entry != null
+            if (hasLibrary && !appState()) return null // Input classification never writes native page state.
+            if (!hasLibrary && norm()) {
                 if (api.switching.invoke(ws) == true) return null
                 val cur = api.current.invoke(ws) as Int; val next = api.next.invoke(ws) as Int
                 if (!Route2EdgeInput.isSettledEntryPage(cur, next, api.count.invoke(ws) as Int, api.panels.invoke(ws) as Int, ws.layoutDirection == View.LAYOUT_DIRECTION_RTL) || (api.screenId.invoke(ws,cur) as Int) < 0 || !hit(ws)) return null
                 return Direction.Enter
             }
-            if (visible && appState() && slot.grid()?.let(::hit) == true) return Direction.Exit
+            if (hasLibrary && appState() && slot.grid()?.let(::hit) == true) return Direction.Exit
             return null
         }
+        private fun runCleanup(task: Route2WindowSession.Cleanup?) {
+            if (task == null) return
+            var completed = false
+            try {
+                slot.releasePage(task.restoreIfOwned)
+                completed = true
+            } finally {
+                session.released(task, completed)
+            }
+        }
+
         private fun begin(c: Route2EdgeInput.Candidate): Route2EdgeInput.Gesture? {
             if (candidate() != c.direction) return null
+            val attempt = session.begin(c.direction, ShelfDebugCapture.nextIdentity()) ?: return null
             val enter = c.direction == Direction.Enter
-            if (enter && !slot.capturePage()) { report(); return null }
-            transaction = ShelfDebugCapture.nextIdentity()
-            busy = true
-            val token = transaction
-            fun done(o: Route2NativeDriver.Outcome) {
-                if (token != transaction || dead) return
-                busy = false; handle = null
-                log(Event.R2_LIBRARY_END,o.ordinal.toLong(),if (enter) 1 else 2)
-                when (o) {
-                    Route2NativeDriver.Outcome.Committed -> if (enter) {
-                        // Do not reselect after native completes: another owner may have switched tabs.
-                        visible = appState() && slot.ownsCategory()
-                        if (!visible) forget(false)
-                        if (ShelfDebugCapture.isRecording()) a.window.decorView.postOnAnimation {
-                            safe { if (!dead && token == transaction) log(Event.R2_LIBRARY_GRID, if (visible && slot.shown()) 1 else 0) }
+            fun finish(result: Route2WindowSession.Result) {
+                if (session.active !== attempt) return
+                val needsProof = (enter && result == Route2WindowSession.Result.Committed) ||
+                    (!enter && (result == Route2WindowSession.Result.Refused || result == Route2WindowSession.Result.Cancelled))
+                val ownsCategory = needsProof && runCatching { appState() && slot.ownsCategory() }.getOrDefault(false)
+                val completion = session.finish(attempt, result, ownsCategory) ?: return
+                handle = null
+                runCleanup(completion.cleanup)
+                if (result == Route2WindowSession.Result.Committed && enter && ShelfDebugCapture.isRecording()) {
+                    a.window.decorView.postOnAnimation {
+                        safe {
+                            if (session.entry === attempt) log(Event.R2_LIBRARY_GRID, if (slot.shown()) 1 else 0, attempt = attempt)
                         }
-                    } else forget(true)
-                    Route2NativeDriver.Outcome.Cancelled -> if (enter) forget(true)
-                    Route2NativeDriver.Outcome.Uncertain -> { retired = true; forget(false) }
+                    }
                 }
+            }
+            if (enter && !slot.capturePage()) {
+                finish(Route2WindowSession.Result.Refused)
+                report()
+                return null
+            }
+            if (session.active !== attempt || !FeatureConfig.enabled || !a.hasWindowFocus()) {
+                finish(Route2WindowSession.Result.Refused)
+                return null
             }
             val h = try {
                 native.begin(c.direction, beforeCommit = {
                     // Reentrancy is allowed at native callbacks, but not a stale commit.
-                    check(token == transaction && !dead && FeatureConfig.enabled && a.hasWindowFocus())
+                    check(session.active === attempt && FeatureConfig.enabled && a.hasWindowFocus())
                     check(if (enter) slot.selectCategory() else slot.ownsCategory()) { "Native category lease was lost" }
-                }, onEnd = ::done)
+                }, onEnd = { result -> safe {
+                    if (session.active === attempt) {
+                        log(Event.R2_LIBRARY_END, result.ordinal.toLong(), if (enter) 1 else 2, attempt)
+                        finish(when (result) {
+                            Route2NativeDriver.Outcome.Committed -> Route2WindowSession.Result.Committed
+                            Route2NativeDriver.Outcome.Cancelled -> Route2WindowSession.Result.Cancelled
+                            Route2NativeDriver.Outcome.Uncertain -> Route2WindowSession.Result.Uncertain
+                        })
+                    }
+                } })
             } catch (failure: Exception) {
-                busy = false
-                if (enter) forget(true)
+                finish(Route2WindowSession.Result.Uncertain)
                 throw failure
             }
             if (h == null) {
-                busy = false
-                if (enter) forget(true)
-                log(Event.R2_LIBRARY_REFUSED)
+                finish(Route2WindowSession.Result.Refused)
+                log(Event.R2_LIBRARY_REFUSED, attempt = attempt)
                 return null
             }
-            if (dead || !FeatureConfig.enabled || token != transaction) {
+            if (!FeatureConfig.enabled || session.active !== attempt) {
                 h.abort()
+                if (session.active === attempt) finish(Route2WindowSession.Result.Uncertain)
                 return null
             }
             handle = h
-            if (enter && !runCatching { slot.previewCategory() }.getOrDefault(false)) {
+            if (enter && !slot.previewCategory()) {
                 h.abort()
-                log(Event.R2_LIBRARY_REFUSED,1)
+                log(Event.R2_LIBRARY_REFUSED, 1, attempt = attempt)
                 return null
             }
-            log(Event.R2_LIBRARY_BEGIN,if (enter) 1 else 2)
+            log(Event.R2_LIBRARY_BEGIN, if (enter) 1 else 2, attempt = attempt)
             return object : Route2EdgeInput.Gesture {
-                override fun preview(progress: Float) = h.preview(progress)
+                override fun preview(progress: Float) = session.active === attempt && h.preview(progress)
                 override fun finish(complete: Boolean, logicalVelocityXPxPerSecond: Float) {
-                    val stillEligible = complete && !dead && FeatureConfig.enabled && a.hasWindowFocus() && !nativeInteraction()
+                    val stillEligible = complete && session.active === attempt && FeatureConfig.enabled &&
+                        a.hasWindowFocus() && !nativeInteraction()
                     h.settle(stillEligible)
                 }
                 override fun abort() { h.abort() }
@@ -335,33 +360,32 @@ internal object Route2LibraryHook {
                 else -> return router.consuming
             }
         }
-        fun afterNativeEnd() {
-            val endedDuring = transaction
-            if (!dead && visible && !busy) a.window.decorView.post {
-                safe {
-                    if (!dead && !busy && visible && transaction == endedDuring && !appState()) forget(false)
-                }
-            }
+        val visibleEntry: Route2WindowSession.Attempt? get() = session.entry
+
+        fun afterNativeEnd(observed: Route2WindowSession.Attempt, destination: Any?) {
+            if (destination !== api.apps) runCleanup(session.externalExit(observed))
         }
-        private fun forget(restore: Boolean) { visible = false; runCatching { slot.releasePage(restore) } }
         fun pause() {
             try {
                 router.invalidate()
-                handle?.abort()
+                val held = handle
+                if (held != null) held.abort() else session.active?.let { attempt ->
+                    // Pause can arrive while OEM creation is still on-stack. Revoke the local
+                    // attempt; any returned handle must prove the exact old owner before abort.
+                    runCleanup(session.finish(attempt, Route2WindowSession.Result.Uncertain, false)?.cleanup)
+                }
             } finally {
                 tracker?.recycle()
                 tracker = null
             }
         }
         fun dispose() {
-            if (dead) return
-            dead = true // Invalidate before any OEM callback can reenter this window.
+            if (!session.dispose()) return // Invalidate before any OEM callback can reenter.
             try { pause() } finally {
                 val remaining = handle
                 handle = null
-                busy = false
                 safe { remaining?.abandon() }
-                forget(false)
+                slot.releasePage(restore = false)
             }
         }
         companion object {
