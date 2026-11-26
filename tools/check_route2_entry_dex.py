@@ -40,6 +40,40 @@ def declarations(data):
         yield typ[t],(None if sup==0xffffffff else typ[sup],methods,fs)
 
 
+def has_public_method(classes, owner, name, descriptor, *, static=False):
+    """Compare the complete DEX descriptor; a private overload or bridge is not evidence."""
+    while owner in classes:
+        parent, methods, _ = classes[owner]
+        access = methods.get((name, descriptor))
+        if access is not None and access & 0x0001 and not access & 0x0040:
+            return bool(access & 0x0008) == static
+        owner = parent
+    return False
+
+
+def exact_drawer_contracts(classes):
+    state = 'Lcom/android/launcher3/statemanager/BaseState;'
+    listener = 'Landroid/animation/Animator$AnimatorListener;'
+    manager = 'Lcom/android/launcher3/statemanager/StateManager;'
+    mode = 'Lcom/android/launcher/mode/LauncherModeManager;'
+    controller = 'Lcom/android/launcher3/allapps/OplusAllAppsTransitionController;'
+    required = [(manager, 'goToState', f'({state}ZJ{listener})V', False),
+                (manager, 'isInStableState', f'({state})Z', False),
+                (manager, 'getState', f'(){state}', False),
+                (manager, 'getSequenceId', '()J', False),
+                (manager, 'isInTransition', '()Z', False),
+                (manager, 'isUserControlledAnimationActive', '()Z', False),
+                (controller, 'isAllAppsExpanded', '()Z', False),
+                (mode, 'getCurLauncherMode', '()Lcom/android/launcher/mode/LauncherMode;', False),
+                (mode, 'getInstance', f'(){mode}', True)]
+    required += [(mode, name, '()Z', False) for name in (
+        'isChangingMode', 'isInDrawerMode', 'isStandardMode', 'isInSimpleMode',
+    )]
+    missing = [(owner, name, desc) for owner, name, desc, static in required
+               if not has_public_method(classes, owner, name, desc, static=static)]
+    return len(required), missing
+
+
 def verify(apk):
     assert hashlib.sha256(apk.read_bytes()).hexdigest()=='af89139f18857f5c9e130cd492f08dc1a3e26b131aec74490432b2c590ac972e', 'This contract is for the inspected 17.3.12 artifact only'
     with ZipFile(apk) as z: allclasses=dict(x for n in z.namelist() if n.endswith('.dex') for x in declarations(z.read(n)))
@@ -67,6 +101,13 @@ def verify(apk):
                 else: found=any(nm+desc[:desc.index(')')+1]==sig for nm,desc in methods)
                 cls=parent
             if not found: bad.append(key+'.'+sig)
-    print(f'{n-len(bad)}/{n} native member contracts located');print('\n'.join(bad));return not bad
+    print(f'{n-len(bad)}/{n} native structural member contracts located')
+    count, missing = exact_drawer_contracts(allclasses)
+    print(f'{count-len(missing)}/{count} exact public drawer request contracts located')
+    for member in bad:
+        print('Missing:',member)
+    for owner, method, descriptor in missing:
+        print('Missing exact:',owner,method,descriptor)
+    return not bad and not missing
 
 if __name__=='__main__': sys.exit(0 if verify(Path(sys.argv[1])) else 1)

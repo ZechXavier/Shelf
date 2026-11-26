@@ -31,6 +31,13 @@ class Route2ContainmentTest(unittest.TestCase):
             source = (route / name).read_text()
             self.assertNotRegex(source, r'preBindAllApps|shouldBindAllAppsForTaskbar|warmHidden|\.requestLayout\(')
 
+    def test_passive_drawer_experiment_is_not_installed(self):
+        for owner in ('AppLibraryModule.kt', 'lsp/route2/Route2LibraryHook.kt', 'lsp/route2/Route2Observer.kt'):
+            self.assertNotIn('Route2OemDrawerPort', (APP / owner).read_text())
+        port = (APP / 'lsp/route2/Route2OemDrawerPort.kt').read_text()
+        self.assertNotRegex(port, r'installFast|switchLauncherMode|showAllAppsFromIntent|switchToTab|createAnimationToNewWorkspace|reapplyState')
+        self.assertEqual(1, port.count('api.goToState.invoke('))
+
     def test_artifact_distinct_from_faulty_entry_build(self):
         gradle = (ROOT / 'app/build.gradle.kts').read_text()
         self.assertRegex(gradle, r'versionCode = when \{ route2LibraryBuild -> (?:18|19|[2-9][0-9]+)\b')
