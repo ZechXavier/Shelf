@@ -27,12 +27,14 @@ class Route2ContainmentTest(unittest.TestCase):
     def test_experiment_does_not_reintroduce_startup_writes(self):
         route = APP / 'lsp/route2'
         self.assertFalse((route / 'Route2StandardModel.kt').exists())
-        for name in ('Route2LibraryHook.kt', 'Route2CategorySlot.kt'):
+        self.assertFalse((route / 'Route2LibraryHook.kt').exists())
+        self.assertFalse((route / 'Route2NativeDriver.kt').exists())
+        for name in ('Route2CategorySlot.kt', 'Route2OemDrawerPort.kt'):
             source = (route / name).read_text()
             self.assertNotRegex(source, r'preBindAllApps|shouldBindAllAppsForTaskbar|warmHidden|\.requestLayout\(')
 
     def test_passive_drawer_experiment_is_not_installed(self):
-        for owner in ('AppLibraryModule.kt', 'lsp/route2/Route2LibraryHook.kt', 'lsp/route2/Route2Observer.kt'):
+        for owner in ('AppLibraryModule.kt', 'lsp/route2/Route2Observer.kt'):
             self.assertNotIn('Route2OemDrawerPort', (APP / owner).read_text())
         port = (APP / 'lsp/route2/Route2OemDrawerPort.kt').read_text()
         self.assertNotRegex(port, r'installFast|switchLauncherMode|showAllAppsFromIntent|switchToTab|createAnimationToNewWorkspace|reapplyState')

@@ -1,5 +1,7 @@
 # 路线二第一阶段：ColorOS 17.3.12 原生单实例资源库
 
+> 历史记录，不是当前安装或启用指南。版本 15/17 的抢占式手势、回调重定向和自建播放器已退役；默认版本 18 仍隔离。当前决策见 [原生入口 ADR](ROUTE2_NATIVE_ENTRY_DECISION.zh-CN.md) 和 [架构台账](ROUTE2_ARCHITECTURE.zh-CN.md)。
+
 **决策：**用 ColorOS 的分类内容作为资源库入口，保留原生应用图标、资料策略、搜索和文件夹，不再制造第二个 All Apps 容器或控制器。当前是隔离开发原型，未安装新包、未启动新的 Hook，也未证明真实转场已经流畅。
 
 **目标宿主：**实机通过包管理器确认 `com.android.launcher 17.3.12 (170030012)`，单一 APK，7 个 DEX；系统 APK 与本地研究副本 SHA-256 一致：`af89139f18857f5c9e130cd492f08dc1a3e26b131aec74490432b2c590ac972e`。机上 Shelf 仍是 `1.5.0-interaction-debug.1 (13)`。研究副本和反编译输出均在本机，未纳入项目，也不随模块分发。已核对 APK 的静态逻辑，用户当前选择的桌面模式及工作资料状态没有读到；下面没有据此假定当前配置。
@@ -18,8 +20,7 @@
 
 ## 第一阶段原型
 
-- `Route2Coordinator`：单一窗口控制器和 host 端口，入口来源与 `ALL_APPS` 正交，`Idle → Preparing → Preview → Committing → Visible`。只有对应 token 的原生成功完成才进入 Visible；取消、概览、停用、旋转、宿主对象替换时先撤销旧 token，再幂等归还资源。部分准备失败和同步回调重入均纳入测试。
-- `Route2Capabilities`：比对单实例、分类绑定、工作分页、搜索能力、宿主生命周期与横向通道。只适用于 Library 接管，缺项必须保留原生输入；不应让正常的 NativeDrawer 手势经过 Shelf 内容接管。
+- 第一阶段的 `Route2Coordinator`、`Route2Capabilities` 和 `Route2EntryGate` 是独立原型，未接入原生入口。现在已删除，窗口代次和内容归属由实际接线的窗口会话、原生对象身份和分类页租约分别证明，原生请求则由被动实验链验证，见 [路线二架构台账](ROUTE2_ARCHITECTURE.zh-CN.md)。
 - `Route2ContentProbe`：仅供只读观察构建调用的 UI 线程适配器，读 native getter / 当前页 / 分类 RV 的 adapter、挂载和布局状态，不改 tab、可见性、偏好或应用数据。只能在确认旧克隆路径完全未启用的基线上绑定，否则不能证明捕获的是原始 surface。观察构建以编译开关 `-PshelfRoute2Probe=true` 精确选择入口：版本 14 只装只读观察器，失败也不回落到旧克隆。仅从 Launcher resume 与原生状态完成回调取得窗口，在手动录制期间异步采样；不接管输入、不改写状态、不创建或绑定第二个抽屉。观察模式内没有可滑入的 Shelf 资源库。控制核心及可写 adapter 目前均未接入运行路径。
 - Home 因果模型：独立于应用启动 token，以窗口、请求身份和文件夹代次关联 `NORMAL` 请求；自然动画完成与目的地决策分开。窄适配器仍需实机验证，不能将静态调用关系当作实际同因的证明。
 
