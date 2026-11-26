@@ -2,9 +2,7 @@ package dev.roy.applibrary.lsp
 
 import android.app.Activity
 import android.graphics.Color
-import android.graphics.RenderEffect
 import android.graphics.Rect
-import android.graphics.Shader
 import android.os.Build
 import android.view.Gravity
 import android.view.MotionEvent
@@ -20,72 +18,7 @@ import dev.roy.applibrary.lsp.compat.ModernReflect
 import java.lang.reflect.Modifier
 import org.json.JSONArray
 
-/**
- * Standalone native view for last-page categories (v1.4.0 Deep Architectural Fix).
- *
- * Root Causes Identified from Real-Device Screenshots (`2442.jpg`, `2447.jpg`, `2449.jpg`, `2450.jpg`):
- *
- * 1. WHY THE FULL-SCREEN WALLPAPER BLUR DISAPPEARED ON APP RETURN (`2449.jpg` vs `2447.jpg`):
- *    Look at `2449.jpg` (crisp snow mountain wallpaper) vs `2447.jpg` (frosted blurred snow mountain):
- *    `LauncherCategoryTopBlur` ONLY blurs the top status-bar/search-bar strip (`height = contentTop`).
- *    The FULL-SCREEN wallpaper blur behind the App Library comes from ColorOS Launcher's native
- *    `DepthController` / `OplusAllAppsTransitionController` / `BlurManager` when the launcher transitions
- *    to `ALL_APPS` (specifically `controller.setState(ALL_APPS)` / `controller.setProgress(0f)` and
- *    `DepthController.stateDepth` for `ALL_APPS`).
- *    When returning from an app, Quickstep starts its closing window animation assuming the target state
- *    is `NORMAL` (where `stateDepth = 0f` and `allAppsProgress = 1f` = unblurred wallpaper!), AND in v1.3.0
- *    we blocked `drawerController.setState` while `panel.controller` hadn't yet run `setState(ALL_APPS)`!
- *    Therefore, wallpaper depth/blur stayed at `0f` (crystal clear mountain in `2449.jpg`) until the
- *    entire closing animation finished and `reapplyState` finally triggered a 1-second-late blur!
- *
- *    FIX: `forceFullScreenWallpaperBlur(folderOpen)` explicitly drives `controller.setState(allApps)`
- *    (or `setProgress(0f)`), syncs `DepthController` / `OplusBlurUtils` / `mBackgroundAnimationManager`
- *    BEFORE frame 0 of the app-return transition, and maintains a fallback `RenderEffect` backdrop blur
- *    when expanded folders are open.
- *
- * 2. WHY THE EXPANDED SUBFOLDER AND THE CATEGORY GRID OVERLAPPED WITHOUT BLUR (`2442.jpg`):
- *    Look at `2442.jpg`: The open "工具" subfolder (Edge, 浏览器, ChatGPT, Gemini, GKD, Arc Search...)
- *    is drawn DIRECTLY ON TOP OF the 100%-opaque 2-column category cards (社交通讯, 工具, 拍摄美化, 影音娱乐)!
- *    Why?
- *    When a `CategoryFolder` opens in ColorOS 17:
- *    `mBackgroundAnimationManager` sets a `RenderEffect.createBlurEffect(...)` on `apps_view_translate`
- *    (blurring the 2-column category cards behind the folder) AND fades the category cards (`alpha = 0f`
- *    or blurred dim backdrop)!
- *    In v1.2.0/v1.3.0, our `lockPanelSurfaceVisible()` unconditionally looped over `verticalParents`
- *    and set `parent.alpha = 1f` AND called `releaseClosedFolder` / `cancelFolderCloseSearchRelatedAnim...`
- *    which stripped the folder's background blur and forced the background category cards to `alpha = 1f`
- *    while the `CategoryFolder` was STILL OPEN in `DragLayer`!
- *
- *    FIX: Detect whether any panel `CategoryFolder` is currently open (`findOpenPanelFolder()`).
- *    - When a subfolder is KEPT OPEN for a within-threshold return:
- *      We MUST HIDE/BLUR the underlying 2-column category grid (`categories.alpha = 0f`, apply folder
- *      backdrop blur `RenderEffect` on `apps_view_translate`) so ONLY the open subfolder and the blurred
- *      wallpaper are visible (like `2386.jpg`), NEVER both overlapping (`2442.jpg`)!
- *    - When the subfolder is CLOSED (or threshold expired):
- *      We cleanly remove the `CategoryFolder` from `DragLayer`, clear `apps_view_translate.setRenderEffect(null)`,
- *      and restore `categories.alpha = 1f`.
- *
- * 3. WHY THE RETURNING ICON WAS OFFSET BY HALF AN ICON AND THEN SNAPPED (`2450.jpg`):
- *    Look at `2450.jpg`: In the "工具" card, the returning Edge icon is ~50px (half an icon) LOWER than
- *    the top-left slot of the "工具" card, overlapping the ChatGPT icon below it!
- *    Why did `getFirstMatchForAppClose` get a Y-coordinate shifted down by ~50px?
- *    Because `OplusAllAppsTransitionController` applies a vertical slide offset (`mShiftRange` /
- *    `mTranslateAppsView.translationY` / `scaleY`) when `mProgress > 0f`!
- *    During the first frame of app-close, `OplusAllAppsTransitionController` was still at an intermediate
- *    vertical progress (or `RecyclerView` had a transient scroll/translationY), so when
- *    `getFirstMatchForAppClose` called `targetView.getLocationOnScreen()`, the whole `apps` container
- *    was still shifted down by ~50px! Then when the transition ended, `apps` snapped up by 50px while
- *    the floating icon stayed at the old Y coordinate!
- *
- *    FIX: Before `getFirstMatchForAppClose` computes the target view's coordinates, we synchronously:
- *    - Force `controller` to `mProgress = 0f` (fully open state, zero vertical shift);
- *    - Zero out `translationX`, `translationY`, `scrollY`, and reset `scaleX = 1f, scaleY = 1f` on `apps`,
- *      all `verticalParents`, `all_apps_tabs_view_pager`, `CategoryRecyclerView`, and every ancestor up
- *      to `DragLayer`;
- *    - Furthermore, for direct 2x2 category-card clicks (or expired-threshold subfolder returns), we locate
- *      the exact 2x2 Quadrant View (`findQuadrantSlotInFolderCard`) inside the outer `CategoryFolderIcon`
- *      so the floating icon lands dead-center on its exact slot with 0px offset!
- */
+// Owns the standalone category view and adapts it to the host launcher.
 internal class LauncherCategoryPanel(
     private val activity: Activity,
     private val manager: Any,
@@ -108,72 +41,101 @@ internal class LauncherCategoryPanel(
         private set
     private var disposed = false
     private var synchronizing = false
+    private val storeRefreshQueued = java.util.concurrent.atomic.AtomicBoolean()
+    private val modelRevisions = ShelfModelRevisions()
+    private var colorInitialized = false
+    private var layoutPrepared = false
+    private var modelPrepared = false
+    private var edgeInProgress = false
+    private var lastWarmRetry = 0L
+    val readyForEntry: Boolean get() = !disposed && layoutPrepared && modelPrepared &&
+        apps.isAttachedToWindow && apps.isLaidOut && !apps.isLayoutRequested
+
+    fun retryWarmupIfNeeded() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (disposed || readyForEntry || now - lastWarmRetry < 400L) return
+        lastWarmRetry = now
+        requestLayoutReconcile()
+        queueModelWork()
+    }
     private var drawerVisibility = View.INVISIBLE
+    private var drawerAlpha = 1f
     private var navigationColor = 0
     private var navigationDividerColor = 0
     private var navigationContrast = false
     private val resourceIds = mutableMapOf<String, Int>()
-    private val location = IntArray(2)
-    private val drawerListeners = listeners().filter { ownsView(it, drawer) }
+    private var drawerListeners = emptyList<Any>()
     private val panelListeners = mutableListOf<Any>()
     private val searchBackgroundBounds = Rect()
-    private var topBlur: LauncherCategoryTopBlur? = null
     private var contentTop = 0
-    private var statusTop = 0
-    private var layoutDirty = true
+    private var layoutCorrectionPending = false
+    private var layoutPosted = false
     private var layingOut = false
-    private var lastWidth = -1
-    private var lastHeight = -1
-    private var lastStatus = -1
-    private var lastNavigation = -1
-    private var lastIme = -1
+    private val layoutBudget = ShelfLayoutBudget<LayoutInputs>()
+
+    private data class LayoutInputs(
+        val width: Int, val height: Int, val status: Int, val navigation: Int, val ime: Int,
+        val rootTop: Int, val searchHeight: Int, val searchParentTop: Int,
+        val categories: View?, val categoryTop: Int, val searchResults: View?, val colors: View?,
+        val layoutTargets: List<Pair<View, Int>>,
+    )
     private var verticalParents = emptyList<ViewGroup>()
     private val dimensions = mutableMapOf<String, Int>()
     private val orderPrefs by lazy { activity.getSharedPreferences("onextbox_category_page", Activity.MODE_PRIVATE) }
     private var savedOrder: List<String>? = null
     private var orderChanged = false
     private var finishingFolders = false
+    private var immediateClose: ViewGroup? = null
+    private var completedImmediateClose = false
+    private var zoomClosing: ViewGroup? = null
+    private var folderVisibilityLease: FolderVisibilityLease? = null
+    private var releasing = false
+
+    private class FolderVisibilityLease(val folder: ViewGroup, val originalOpacity: List<Pair<View, Float>>)
+    private val folderDetachListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewDetachedFromWindow(v: View) {
+            if (folderVisibilityLease?.folder === v) releaseHiddenFolder(force = true)
+        }
+    }
+    private var zoomGeneration = 0L
+    private var invokingZoomClose: ViewGroup? = null
+    fun isInvokingZoomClose(folder: ViewGroup): Boolean = invokingZoomClose === folder
 
     @Volatile
     var inAppReturnTransition = false
 
-    @Volatile
-    private var lastHealthyDrawerApps: Array<*> = emptyArray<Any>()
-
-    @Volatile
-    private var lastHealthyDrawerFlags: Int = 0
-
-    private var pullSearchTarget: View? = null
-    private var pullDownY = 0f
-    private var pullPointer = -1
-    private var pullAtTop = false
-    private var pullSlop = 0f
-    private var pullThreshold = 0
+    private val pullGesture = ShelfVerticalGesture()
+    private var pullList: View? = null
+    private val touchSlop by lazy { ViewConfiguration.get(activity).scaledTouchSlop.toFloat() }
+    private val pullThreshold by lazy { LauncherCategoryPageRules.pullToSearchThresholdPx(activity.resources.displayMetrics.density).toFloat() }
+    val ownsPullGesture: Boolean get() = pullGesture.claimed
+    fun finishPullGesture(): Boolean {
+        pullList = null
+        return pullGesture.end()
+    }
     private val bubbleClass = ModernReflect.findClass("com.android.launcher3.BubbleTextView", drawer.javaClass.classLoader)
 
-    private val folderBackdropBlurEffect: RenderEffect? by lazy {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val r = (28f * activity.resources.displayMetrics.density).coerceAtLeast(1f)
-            RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP)
-        } else null
+    // Global layout runs only on traversal changes. No per-draw observer in the Launcher.
+    private val globalLayoutListener = ViewTreeObserver.OnGlobalLayoutListener {
+        if (!layoutPrepared || active && canRunStructuralWork()) requestLayoutReconcile()
+    }
+    private val reconcileLayout = Runnable {
+        layoutPosted = false
+        if ((active || !layoutPrepared) && canRunStructuralWork() && !disposed) {
+            val correction = layoutCorrectionPending
+            layoutCorrectionPending = false
+            runCatching { applyLayout(correction) }
+                .onFailure { HookLog.w("LauncherCategoryPage", "Category layout unavailable", it) }
+        }
     }
 
-    private val globalLayoutListener = ViewTreeObserver.OnGlobalLayoutListener {
-        if (!inAppReturnTransition) layoutDirty = true
-    }
-    private val layoutListener = ViewTreeObserver.OnPreDrawListener {
-        if (active) runCatching {
-            clampVerticalTransforms()
-            if (!inAppReturnTransition) {
-                val insets = ViewCompat.getRootWindowInsets(apps)
-                if (layoutDirty || apps.width != lastWidth || apps.height != lastHeight ||
-                    (insets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: -1) != lastStatus ||
-                    (insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0) != lastNavigation ||
-                    (insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0) != lastIme
-                ) applyLayout()
-            }
-        }.onFailure { HookLog.w("LauncherCategoryPage", "Category layout unavailable", it) }
-        true
+    fun requestLayoutReconcile(correction: Boolean = false) {
+        if (disposed || !::apps.isInitialized || !active && layoutPrepared) return
+        if (correction) layoutCorrectionPending = true
+        if (layoutPosted || !canRunStructuralWork()) return
+        layoutPosted = true
+        apps.postOnAnimation(reconcileLayout)
     }
 
     fun prepare() {
@@ -193,11 +155,7 @@ internal class LauncherCategoryPanel(
                 view("apps_view_translate") as? ViewGroup,
                 view("all_apps_content") as? ViewGroup,
             )
-            val contentParent = view("apps_view_translate") as? ViewGroup
-            if (contentParent != null) {
-                topBlur = LauncherCategoryTopBlur(activity)
-                contentParent.addView(topBlur, RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0))
-            }
+            // This candidate leaves the wallpaper and folder backdrop to ColorOS; no overlay blur.
             store = requireNotNull(ModernReflect.callMethod(apps, "getAppsStore"))
             registerStore(store)
             controller = ModernReflect.newInstance(drawerController.javaClass, activity)
@@ -216,36 +174,42 @@ internal class LauncherCategoryPanel(
             }
             val insets = Rect(ModernReflect.getObjectField(drawer, "mInsets") as Rect)
             ModernReflect.callMethod(apps, "setInsets", insets)
+            modeScope.withDrawer {
+                ModernReflect.callMethod(apps, "updateCategoryTabVisibility", true, false)
+                ModernReflect.callMethod(apps, "switchToTab", 1)
+            }
             panelListeners.addAll(listeners().filter { listener -> before.none { it === listener } })
             panelListeners.forEach { listeners().remove(it) }
-            snapshotHealthyDrawerApps()
-            syncStore(drawerStore)
-            ModernReflect.callMethod(apps, "updateCategoryTabVisibility", true, false)
-            ModernReflect.callMethod(apps, "switchToTab", 1)
-            applyLayout()
-            apps.viewTreeObserver.addOnPreDrawListener(layoutListener)
             apps.viewTreeObserver.addOnGlobalLayoutListener(globalLayoutListener)
-            apps.requestLayout()
+            queueModelWork()
+            requestLayoutReconcile()
         } catch (error: Throwable) {
-            panelListeners.addAll(listeners().filter { listener -> before.none { it === listener } && panelListeners.none { it === listener } })
-            dispose()
+            runCatching { panelListeners.addAll(listeners().filter { listener -> before.none { it === listener } && panelListeners.none { it === listener } }) }
+            runCatching { dispose() }
             throw error
         } finally {
             creating.remove()
         }
     }
 
+    fun debugSnapshot(session: Long, transaction: Long) {
+        if (!ShelfDebugCapture.isRecording() || !::apps.isInitialized) return
+        val recycler = categoryRecycler()
+        val visible = (if (apps.isShown && apps.alpha > 0f) 1 else 0) or
+            (if (drawer.isShown && drawer.alpha > 0f) 2 else 0) or
+            (if (recycler?.isShown == true && recycler.alpha > 0f) 4 else 0) or
+            (if (findOpenPanelFolder() != null) 8 else 0) or (if (isSearching()) 16 else 0) or
+            (if (zoomClosing != null) 32 else 0)
+        ShelfDebugCapture.record(ShelfDebugJournal.Event.SURFACE_SNAPSHOT, session, transaction,
+            apps.translationX.toLong(), apps.translationY.toLong(), visible)
+    }
+
     fun activate() {
-        prepare()
-        if (active) {
-            lockPanelSurfaceVisible(keepExpandedFolder = findOpenPanelFolder())
-            return
-        }
-        snapshotHealthyDrawerApps()
+        if (active) return
+        check(readyForEntry) { "Shelf content is not prepared" }
         drawerVisibility = drawer.visibility
-        syncStore(drawerStore)
+        drawerAlpha = drawer.alpha
         active = true
-        layoutDirty = true
         navigationColor = activity.window.navigationBarColor
         navigationDividerColor = activity.window.navigationBarDividerColor
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -256,6 +220,7 @@ internal class LauncherCategoryPanel(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             activity.window.isNavigationBarContrastEnforced = false
         }
+        drawerListeners = listeners().filter { ownsView(it, drawer) }
         ModernReflect.setObjectField(activity, "mAppsView", apps)
         ModernReflect.setObjectField(activity, "mAllAppsController", controller)
         drawerListeners.forEach { listeners().remove(it) }
@@ -266,10 +231,6 @@ internal class LauncherCategoryPanel(
         apps.alpha = 1f
         apps.translationX = 0f
         apps.translationY = 0f
-        ensureCategories()
-        attachPullToSearch()
-        forceFullScreenWallpaperBlur()
-        topBlur?.warmUpBlur()
     }
 
     /**
@@ -277,6 +238,7 @@ internal class LauncherCategoryPanel(
      */
     fun findOpenPanelFolder(): ViewGroup? {
         if (!active || !::apps.isInitialized || disposed) return null
+        zoomClosing?.takeIf { it.isAttachedToWindow }?.let { return it }
         val dragLayer = runCatching { ModernReflect.callMethod(activity, "getDragLayer") as? ViewGroup }.getOrNull()
             ?: return null
         for (i in 0 until dragLayer.childCount) {
@@ -291,171 +253,100 @@ internal class LauncherCategoryPanel(
         return null
     }
 
-    /**
-     * Root-Cause Fix for Missing Wallpaper Blur on Return (`2449.jpg`):
-     * ColorOS Launcher controls the full-screen wallpaper blur via:
-     * 1. `OplusAllAppsTransitionController.setProgress(0f)` (0f = ALL_APPS fully open & wallpaper blurred;
-     *    1f = NORMAL closed & wallpaper clear).
-     * 2. `Launcher.getDepthController()` (`stateDepth` / `setSurface` / `OplusBlurUtils`).
-     * 3. `mAppsView.mBackgroundAnimationManager` (folder-level and all-apps-level background blur).
-     *
-     * When returning from an app, Quickstep's closing animation transiently drives `DepthController`
-     * toward `NORMAL` (0f blur) and skips `controller.setProgress(0f)` until `onStateTransitionEnd`.
-     * Calling `forceFullScreenWallpaperBlur()` synchronously sets `controller` progress to `0f` and
-     * forces `DepthController` / `OplusAllAppsTransitionController` to commit the `ALL_APPS` wallpaper
-     * blur on Frame 0!
-     */
-    fun forceFullScreenWallpaperBlur() {
-        if (!active || !::apps.isInitialized || disposed) return
-        // 1. Ensure `controller` is at progress 0f (ALL_APPS fully expanded, zero vertical translation)
-        runCatching {
-            modeScope.withDrawer {
-                ModernReflect.setObjectField(controller, "mProgress", 0f)
-                runCatching { ModernReflect.callMethod(controller, "setProgress", 0f) }
-            }
-        }
-        // 2. Drive Launcher's DepthController to 1.0f (ALL_APPS blur depth) immediately
-        runCatching {
-            val depthController = runCatching { ModernReflect.callMethod(activity, "getDepthController") }.getOrNull()
-                ?: runCatching { ModernReflect.getObjectField(activity, "mDepthController") }.getOrNull()
-            if (depthController != null) {
-                val stateDepth = runCatching { ModernReflect.getObjectField(depthController, "stateDepth") }.getOrNull()
-                    ?: runCatching { ModernReflect.getObjectField(depthController, "mStateDepth") }.getOrNull()
-                if (stateDepth != null) {
-                    runCatching { ModernReflect.callMethod(stateDepth, "setValue", 1.0f) }
-                }
-            }
-        }
-        // 3. Also notify native `ScrimView` / `OplusAllAppsContainerView` background blur if present
-        runCatching {
-            val scrim = ModernReflect.getObjectField(controller, "mScrimView") as? View
-            scrim?.alpha = 1f
-        }
+    // Run once when preparing a tracked return; never from a drawing/animation callback loop.
+    fun prepareNativeBackdrop() {
+        if (!active || disposed) return
+        runCatching { modeScope.withDrawer { ModernReflect.callMethod(controller, "setProgress", 0f) } }
+            .onFailure { HookLog.w("LauncherCategoryPage", "Native backdrop preparation unavailable", it) }
     }
 
-    /**
-     * Root-Cause Fix for:
-     * - `2442.jpg` (Subfolder and Category Grid overlapping without blur!)
-     * - `2450.jpg` (Icon return offset by half an icon!)
-     * - `2438.jpg` (Native blank drawer bleeding through!)
-     */
-    fun lockPanelSurfaceVisible(keepExpandedFolder: ViewGroup? = null) {
-        if (!active || !::apps.isInitialized || disposed) return
-        ModernReflect.setObjectField(activity, "mAppsView", apps)
-        ModernReflect.setObjectField(activity, "mAllAppsController", controller)
-        remapHandlers(ModernReflect.getObjectField(manager, "mStateHandlers"))
-
-        // 1. Keep native drawer strictly invisible
+    fun hideNativeDrawer() {
+        if (!active) return
         if (drawer.visibility != View.INVISIBLE) drawer.visibility = View.INVISIBLE
         if (drawer.alpha != 0f) drawer.alpha = 0f
+    }
 
-        // 2. Lock `apps` at exact (0, 0) with scale 1.0f so `getLocationOnScreen()` is never offset (`2450.jpg` fix!)
+    /** Preserve Shelf root ownership only. Folder and recycler child transforms belong to OEM. */
+    fun lockPanelSurfaceVisible(keepExpandedFolder: ViewGroup? = null) {
+        if (!active || disposed) return
+        hideNativeDrawer()
         if (apps.visibility != View.VISIBLE) apps.visibility = View.VISIBLE
         if (apps.alpha != 1f) apps.alpha = 1f
         if (apps.translationX != 0f) apps.translationX = 0f
         if (apps.translationY != 0f) apps.translationY = 0f
         if (apps.scaleX != 1f) apps.scaleX = 1f
         if (apps.scaleY != 1f) apps.scaleY = 1f
+        if (keepExpandedFolder == null || zoomClosing != null || isSearching()) return
+        if (folderVisibilityLease?.folder === keepExpandedFolder) return
+        releaseHiddenFolder(force = true)
+        val opacity = listOfNotNull(view("search_container_all_apps"), categoryRecycler())
+            .filter { it.alpha > 0f }.map { it to it.alpha }
+        folderVisibilityLease = FolderVisibilityLease(keepExpandedFolder, opacity)
+        keepExpandedFolder.addOnAttachStateChangeListener(folderDetachListener)
+        opacity.forEach { (view, _) -> view.alpha = 0f }
+    }
 
-        // 3. Keep native drawer headers ("全部 | 分类" and "⋮") strictly GONE
-        for (name in listOf("drawer_tab_view", "category_tab_header", "category_tab", "all_apps_menu", "all_apps_header")) {
-            view(name)?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
-        }
+    private fun releaseHiddenFolder(force: Boolean = false) {
+        val lease = folderVisibilityLease ?: return
+        if (!force && lease.folder.isAttachedToWindow) return
+        folderVisibilityLease = null
+        lease.folder.removeOnAttachStateChangeListener(folderDetachListener)
+        lease.originalOpacity.forEach { (view, alpha) -> if (view.alpha == 0f) view.alpha = alpha }
+    }
 
-        // 4. Zero out ANY vertical translation/scale on all intermediate containers (`2450.jpg` half-icon offset fix!)
-        for (parent in verticalParents) {
-            if (parent.visibility != View.VISIBLE) parent.visibility = View.VISIBLE
-            if (parent.translationX != 0f) parent.translationX = 0f
-            if (parent.translationY != 0f) parent.translationY = 0f
-            if (parent.scaleX != 1f) parent.scaleX = 1f
-            if (parent.scaleY != 1f) parent.scaleY = 1f
-        }
-
-        val activeFolder = keepExpandedFolder?.takeIf { it.parent != null }
-        val categories = runCatching { ModernReflect.callMethod(apps, "getCategoryRecyclerView") as? ViewGroup }.getOrNull()
-        val searchRow = view("search_container_all_apps")
-
-        if (activeFolder != null) {
-            // CRITICAL FIX for `2442.jpg` (Subfolder + Category Grid overlap):
-            // When `activeFolder` (e.g. "工具" or "影音娱乐") is KEPT OPEN in `DragLayer`:
-            // The underlying 2-column category cards (`categories`) and search bar MUST BE HIDDEN (`alpha = 0f`)
-            // so the open subfolder never overlaps with the 2-column category grid behind it!
-            searchRow?.alpha = 0f
-            categories?.alpha = 0f
-            activeFolder.visibility = View.VISIBLE
-            activeFolder.alpha = 1f
-            activeFolder.translationX = 0f
-            activeFolder.translationY = 0f
-            activeFolder.scaleX = 1f
-            activeFolder.scaleY = 1f
-        } else {
-            // No subfolder should be open: ensure any stray/leftover CategoryFolder in DragLayer is closed & removed!
-            val strayFolder = findOpenPanelFolder()
-            if (strayFolder != null) {
-                closeFolderImmediatelyForExpiredReturn(strayFolder)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                view("apps_view_translate")?.setRenderEffect(null)
-            }
-            for (parent in verticalParents) {
-                if (parent.alpha != 1f) parent.alpha = 1f
-            }
-            searchRow?.apply {
-                if (visibility != View.VISIBLE) visibility = View.VISIBLE
-                if (alpha != 1f) alpha = 1f
-                if (translationY != 0f) translationY = 0f
-            }
-            view("all_apps_tabs_view_pager")?.apply {
-                if (visibility != View.VISIBLE) visibility = View.VISIBLE
-                if (alpha != 1f) alpha = 1f
-                if (translationY != 0f) translationY = 0f
-            }
-            ensureCategories()
-            if (categories != null) {
-                if (categories.visibility != View.VISIBLE) categories.visibility = View.VISIBLE
-                if (categories.alpha != 1f) categories.alpha = 1f
-                if (categories.translationY != 0f) categories.translationY = 0f
-                for (i in 0 until categories.childCount) {
-                    categories.getChildAt(i)?.apply {
-                        if (visibility != View.VISIBLE) visibility = View.VISIBLE
-                        if (alpha != 1f) alpha = 1f
-                        if (translationX != 0f) translationX = 0f
-                        if (translationY != 0f) translationY = 0f
-                        if (scaleX != 1f) scaleX = 1f
-                        if (scaleY != 1f) scaleY = 1f
-                    }
-                }
-            }
-        }
-        forceFullScreenWallpaperBlur()
-        topBlur?.warmUpBlur()
+    fun reconcileOwner() {
+        if (!active || disposed) return
+        if (ModernReflect.getObjectField(activity, "mAppsView") !== apps)
+            ModernReflect.setObjectField(activity, "mAppsView", apps)
+        if (ModernReflect.getObjectField(activity, "mAllAppsController") !== controller)
+            ModernReflect.setObjectField(activity, "mAllAppsController", controller)
+        remapHandlers(ModernReflect.getObjectField(manager, "mStateHandlers"))
+        releaseHiddenFolder()
+        lockPanelSurfaceVisible()
     }
 
     fun deactivate() {
-        if (!active) return
-        inAppReturnTransition = false
-        finishClosingFolders(force = true)
-        ModernReflect.setObjectField(activity, "mAppsView", drawer)
-        ModernReflect.setObjectField(activity, "mAllAppsController", drawerController)
-        active = false
-        activity.window.navigationBarColor = navigationColor
-        activity.window.navigationBarDividerColor = navigationDividerColor
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            activity.window.isNavigationBarContrastEnforced = navigationContrast
+        if (!active || releasing) return
+        releasing = true
+        try { deactivateOnce() } finally { releasing = false }
+    }
+
+    private fun deactivateOnce() {
+        val cleanup = listOf<() -> Unit>(
+            { finishClosingFolders(force = true) },
+            { ModernReflect.setObjectField(activity, "mAppsView", drawer) },
+            { ModernReflect.setObjectField(activity, "mAllAppsController", drawerController) },
+            { activity.window.navigationBarColor = navigationColor },
+            { activity.window.navigationBarDividerColor = navigationDividerColor },
+            { activity.window.isNavigationBarContrastEnforced = navigationContrast },
+            {
+                val added = listeners().filter { ownsView(it, apps) && panelListeners.none { captured -> captured === it } }
+                panelListeners.addAll(added)
+                panelListeners.forEach { listeners().remove(it) }
+            },
+            { drawerListeners.forEach { if (listeners().none { listener -> listener === it }) listeners().add(it) } },
+            { remapHandlers(ModernReflect.getObjectField(manager, "mStateHandlers")) },
+        )
+        for ((index, restore) in cleanup.withIndex()) {
+            if (index == 1) active = false // closeComplete must still see the active owner above.
+            runCatching(restore).onFailure { HookLog.w("LauncherCategoryPage", "Panel release step $index failed", it) }
         }
-        panelListeners.forEach { listeners().remove(it) }
-        drawerListeners.forEach { if (listeners().none { listener -> listener === it }) listeners().add(it) }
+        inAppReturnTransition = false
+        releaseHiddenFolder(force = true)
+        apps.removeCallbacks(reconcileLayout)
+        layoutPosted = false
+        layoutCorrectionPending = false
+        finishPullGesture()
         apps.visibility = View.INVISIBLE
         apps.translationX = 0f
         apps.translationY = 0f
-        drawer.alpha = 1f
+        drawer.alpha = drawerAlpha
         drawer.visibility = drawerVisibility
-        remapHandlers(ModernReflect.getObjectField(manager, "mStateHandlers"))
-        runCatching { ensureHealthyNativeDrawer() }
     }
 
     fun ownsFolder(folder: ViewGroup): Boolean {
         if (!active) return false
+        if (folderVisibilityLease?.folder === folder || zoomClosing === folder) return true
         var icon = ModernReflect.getObjectField(folder, "mFolderIcon") as? View
         while (icon != null && icon !== apps) icon = icon.parent as? View
         return icon === apps
@@ -477,139 +368,47 @@ internal class LauncherCategoryPanel(
         return null
     }
 
-    /**
-     * Root-Cause Fix for `2450.jpg` ("Returning icon is offset by half an icon or several icons"):
-     *
-     * Look at `2450.jpg`:
-     * On the 2-column category grid, each category card (`CategoryFolderIcon`) contains a 2x2 grid
-     * of quadrants:
-     * - Top-Left, Top-Right, Bottom-Left: 3 large direct app icons (`BubbleTextView` or `ImageView`).
-     * - Bottom-Right: a 2x2 mini-grid container (`CategoryFolderMiniIconContainer`) holding up to 4 small icons.
-     *
-     * Why did Edge in `2450.jpg` return to the VERTICAL CENTER of the left column of the "工具" card
-     * (halfway between Top-Left Edge and Bottom-Left ChatGPT) instead of the Top-Left slot?
-     * Because in v1.2.0/v1.3.0, when `resolveValidReturnTargetOnGrid` couldn't match `child.tag == appTag`
-     * (or when `outer` was returned as fallback), it returned `outer` (the ENTIRE `CategoryFolderIcon` card,
-     * which includes the title label "工具" at the bottom!).
-     * And when ColorOS's `FloatingIconView` is given the entire `CategoryFolderIcon` (or when `launchedIconView`
-     * was an in-folder icon whose `y` in the expanded 4x4 `CategoryFolder` happened to be at row 1/2),
-     * the animation targeted either the center of the whole card OR the stale in-folder screen coordinates!
-     *
-     * Here we walk inside `outer` (`CategoryFolderIcon`) and match the child view by:
-     * 1. Exact `view === clickedView` (if `clickedView` is a descendant of `outer` on the category grid);
-     * 2. Matching `tag` / `ComponentKey` / `Intent` / `title` of the app item info;
-     * 3. For an app that lives inside the bottom-right 2x2 mini-grid (i.e. launched from the expanded
-     *    subfolder and not one of the 3 large icons), we return the bottom-right 2x2 mini-grid quadrant
-     *    container (or the outer folder icon's visual preview container excluding the bottom title text),
-     *    NEVER a stale in-folder coordinate!
-     */
-    fun resolveValidReturnTargetOnGrid(folderIcon: View?, clickedView: View?, appTag: Any?): View? {
-        val outer = folderIcon ?: return null
-        // Reset any transient transform on the outer card and all its ancestors first
-        var p: View? = outer
-        while (p != null && p !== apps) {
-            if (p.translationX != 0f) p.translationX = 0f
-            if (p.translationY != 0f) p.translationY = 0f
-            if (p.scaleX != 1f) p.scaleX = 1f
-            if (p.scaleY != 1f) p.scaleY = 1f
-            p.visibility = View.VISIBLE
-            p.alpha = 1f
-            p = p.parent as? View
-        }
+    // A View instance can be recycled. Require its current binding to match the launch key.
+    data class AppKey(val component: android.content.ComponentName, val user: android.os.UserHandle, val shortcut: String?)
 
-        // 1. If clickedView itself lives directly inside `outer` (user tapped one of the 3 big 2x2 icons
-        //    on the category card, like Edge or Bilibili in 2447.jpg):
-        if (clickedView != null && isDescendantOf(clickedView, outer) && clickedView.isAttachedToWindow) {
-            zeroViewChainTransforms(clickedView, outer)
-            return clickedView
-        }
+    data class AppIdentity(val originalTag: Any, val key: AppKey?)
 
-        // 2. Search descendants of `outer` for a view matching `appTag` (by reference, equality, or ComponentName/title)
-        if (appTag != null && outer is ViewGroup) {
-            val matched = findMatchingAppIconInCard(outer, appTag)
-            if (matched != null) {
-                zeroViewChainTransforms(matched, outer)
-                return matched
-            }
-        }
+    fun appIdentity(tag: Any?): AppIdentity? = tag?.let { AppIdentity(it, appKey(it)) }
 
-        // 3. If the app was inside the subfolder's 4th+ slot (represented by the bottom-right 2x2 mini-grid
-        //    on the category card), find the 4th quadrant (mini-grid container) or the square folder body
-        //    (excluding the bottom label) so the icon shrinks cleanly into the folder preview!
-        if (outer is ViewGroup) {
-            val miniGrid = findMiniGridOrPreviewContainer(outer)
-            if (miniGrid != null) {
-                zeroViewChainTransforms(miniGrid, outer)
-                return miniGrid
-            }
-        }
-        return outer
-    }
-
-    private fun isDescendantOf(child: View, ancestor: View): Boolean {
-        var cur: View? = child
-        while (cur != null) {
-            if (cur === ancestor) return true
-            cur = cur.parent as? View
-        }
-        return false
-    }
-
-    private fun zeroViewChainTransforms(leaf: View, stopAt: View) {
-        var cur: View? = leaf
-        while (cur != null) {
-            cur.visibility = View.VISIBLE
-            cur.alpha = 1f
-            if (cur.translationX != 0f) cur.translationX = 0f
-            if (cur.translationY != 0f) cur.translationY = 0f
-            if (cur.scaleX != 1f) cur.scaleX = 1f
-            if (cur.scaleY != 1f) cur.scaleY = 1f
-            if (cur === stopAt) break
-            cur = cur.parent as? View
-        }
-    }
-
-    private fun sameAppIdentity(a: Any?, b: Any?): Boolean {
-        if (a == null || b == null) return false
-        if (a === b || a == b) return true
+    private fun appKey(tag: Any?): AppKey? {
+        if (tag == null) return null
         return runCatching {
-            val compA = ModernReflect.callMethod(a, "getTargetComponent")
-            val compB = ModernReflect.callMethod(b, "getTargetComponent")
-            if (compA != null && compA == compB) return@runCatching true
-            val titleA = ModernReflect.getObjectField(a, "title")?.toString()
-            val titleB = ModernReflect.getObjectField(b, "title")?.toString()
-            !titleA.isNullOrEmpty() && titleA == titleB
-        }.getOrDefault(false)
+            val component = ModernReflect.callMethod(tag, "getTargetComponent") as? android.content.ComponentName
+                ?: return@runCatching null
+            val user = ModernReflect.getObjectField(tag, "user") as? android.os.UserHandle ?: return@runCatching null
+            val itemType = ModernReflect.getObjectField(tag, "itemType") as? Int ?: return@runCatching null
+            val shortcut = if (itemType == 6) {
+                ModernReflect.callMethod(tag, "getDeepShortcutId") as? String ?: return@runCatching null
+            } else null
+            AppKey(component, user, shortcut)
+        }.getOrNull()
     }
 
-    private fun findMatchingAppIconInCard(group: ViewGroup, targetTag: Any): View? {
-        for (i in 0 until group.childCount) {
-            val child = group.getChildAt(i) ?: continue
-            if (sameAppIdentity(child.tag, targetTag) && child.width > 0 && child.height > 0) {
-                return child
-            }
-            if (child is ViewGroup) {
-                findMatchingAppIconInCard(child, targetTag)?.let { return it }
-            }
-        }
-        return null
+    fun isValidAppTarget(view: View, identity: AppIdentity?): Boolean {
+        if (identity == null || !view.isAttachedToWindow || !view.isLaidOut || view.isLayoutRequested ||
+            view.windowToken != apps.windowToken || view.width <= 0 || view.height <= 0 || !view.isShown ||
+            !view.getGlobalVisibleRect(Rect())) return false
+        val bound = view.tag ?: return false
+        if (identity.key?.let { it != appKey(bound) } ?: (identity.originalTag !== bound)) return false
+        return generateSequence(view) { it.parent as? View }.all { it.alpha > 0f }
     }
 
-    private fun findMiniGridOrPreviewContainer(folderIconGroup: ViewGroup): View? {
-        // In ColorOS CategoryFolderIcon, the 2x2 preview container is the square container above the folder title,
-        // and its 4th child (bottom-right quadrant) is the 2x2 mini-icon grid container.
-        for (i in 0 until folderIconGroup.childCount) {
-            val child = folderIconGroup.getChildAt(i) ?: continue
-            if (child is ViewGroup && child.childCount >= 4) {
-                // The 4th child (index 3) is the bottom-right mini-grid quadrant
-                val fourthQuadrant = child.getChildAt(3)
-                if (fourthQuadrant != null && fourthQuadrant.width > 0 && fourthQuadrant.height > 0) {
-                    return fourthQuadrant
-                }
-                return child
+    fun resolveBoundGridTarget(card: View?, identity: AppIdentity?): View? {
+        if (card !is ViewGroup || generateSequence<View>(card) { it.parent as? View }.none { it === apps }) return null
+        fun find(group: ViewGroup): View? {
+            for (i in 0 until group.childCount) {
+                val child = group.getChildAt(i)
+                if (isValidAppTarget(child, identity)) return child
+                if (child is ViewGroup) find(child)?.let { return it }
             }
+            return null
         }
-        return folderIconGroup.getChildAt(0)?.takeIf { it.width > 0 && it.height > 0 }
+        return find(card)
     }
 
     fun folderAnimationNodes(folder: ViewGroup): List<View> {
@@ -629,24 +428,32 @@ internal class LauncherCategoryPanel(
     }
 
     fun releaseClosedFolder(folder: ViewGroup, nodes: List<View>) {
-        for (node in nodes) {
-            runCatching {
-                ModernReflect.callMethod(node, "setMultiNodeEnable", false, false, false)
-                ModernReflect.callMethod(node, "setOriginFancyDrawable", null)
-                node.visibility = View.VISIBLE
-                node.alpha = 1f
-                node.translationX = 0f
-                node.translationY = 0f
-                node.scaleX = 1f
-                node.scaleY = 1f
-            }
+        if (immediateClose === folder) {
+            if (completedImmediateClose) return
+            completedImmediateClose = true
         }
+        if (zoomClosing === folder) zoomClosing = null
         (folder.parent as? ViewGroup)?.removeView(folder)
-        val background = ModernReflect.getObjectField(apps, "mBackgroundAnimationManager")
+        if (folderVisibilityLease?.folder === folder) releaseHiddenFolder(force = true)
+        // A late callback must not reset the backdrop or preview nodes of a newly opened folder.
+        if (findOpenPanelFolder()?.let { it !== folder } == true) return
+        for (node in nodes) {
+            runCatching { ModernReflect.callMethod(node, "setMultiNodeEnable", false, false, false) }
+            runCatching { ModernReflect.callMethod(node, "setOriginFancyDrawable", null) }
+            node.visibility = View.VISIBLE
+            node.alpha = 1f
+            node.translationX = 0f
+            node.translationY = 0f
+            node.scaleX = 1f
+            node.scaleY = 1f
+        }
+        val background = runCatching { ModernReflect.getObjectField(apps, "mBackgroundAnimationManager") }.getOrNull()
         if (background != null) {
-            ModernReflect.callMethod(background, "resetFolderAnimState")
-            ModernReflect.callMethod(background, "cancelFolderCloseSearchRelatedAnimAndResetToClosedState")
-            ModernReflect.setObjectField(background, "mBlur", 0f)
+            for (method in listOf("resetFolderAnimState", "cancelFolderCloseSearchRelatedAnimAndResetToClosedState")) {
+                runCatching { ModernReflect.callMethod(background, method) }
+                    .onFailure { HookLog.w("LauncherCategoryPage", "Folder backdrop cleanup failed: $method", it) }
+            }
+            runCatching { ModernReflect.setObjectField(background, "mBlur", 0f) }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             view("apps_view_translate")?.setRenderEffect(null)
@@ -662,21 +469,11 @@ internal class LauncherCategoryPanel(
             alpha = 1f
             translationY = 0f
         }
-        val categories = ModernReflect.callMethod(apps, "getCategoryRecyclerView") as? ViewGroup
+        val categories = runCatching { ModernReflect.callMethod(apps, "getCategoryRecyclerView") as? ViewGroup }.getOrNull()
         if (categories != null) {
             categories.visibility = View.VISIBLE
             categories.alpha = 1f
             categories.translationY = 0f
-            for (index in 0 until categories.childCount) {
-                categories.getChildAt(index).apply {
-                    visibility = View.VISIBLE
-                    alpha = 1f
-                    translationX = 0f
-                    translationY = 0f
-                    scaleX = 1f
-                    scaleY = 1f
-                }
-            }
         }
         runCatching {
             (ModernReflect.getObjectField(folder, "mFolderIcon") as? View)?.apply {
@@ -688,24 +485,24 @@ internal class LauncherCategoryPanel(
                 scaleY = 1f
             }
         }
-        forceFullScreenWallpaperBlur()
-        layoutDirty = true
+        requestLayoutReconcile()
     }
 
     fun closeFolderImmediatelyForExpiredReturn(folder: ViewGroup) {
-        if (!active || finishingFolders) return
-        finishingFolders = true
+        if (!active || immediateClose != null) return
+        immediateClose = folder
+        completedImmediateClose = false
         try {
             modeScope.withDrawer {
-                val nodes = folderAnimationNodes(folder)
+                val nodes = runCatching { folderAnimationNodes(folder) }.getOrDefault(emptyList())
                 runCatching { ModernReflect.callMethod(folder, "resetFolderAnimator") }
-                if (folder.parent != null) {
-                    runCatching { ModernReflect.callMethod(folder, "close", false) }
-                }
+                if (folder.parent != null) runCatching { ModernReflect.callMethod(folder, "close", false) }
+                // Some launcher versions fire closeComplete synchronously. Do not replay cleanup.
                 releaseClosedFolder(folder, nodes)
             }
         } finally {
-            finishingFolders = false
+            immediateClose = null
+            completedImmediateClose = false
         }
     }
 
@@ -718,16 +515,8 @@ internal class LauncherCategoryPanel(
                     (force || ModernReflect.callMethod(it, "isOpen") != true)
             }
         finishingFolders = true
-        try {
-            modeScope.withDrawer {
-                for (folder in folders) {
-                    val nodes = folderAnimationNodes(folder)
-                    ModernReflect.callMethod(folder, "resetFolderAnimator")
-                    if (folder.parent != null) ModernReflect.callMethod(folder, "close", false)
-                    releaseClosedFolder(folder, nodes)
-                }
-            }
-        } finally { finishingFolders = false }
+        try { folders.forEach(::closeFolderImmediatelyForExpiredReturn) }
+        finally { finishingFolders = false }
     }
 
     fun remapHandlers(handlers: Any?): Any? {
@@ -741,127 +530,156 @@ internal class LauncherCategoryPanel(
         return handlers
     }
 
-    private fun snapshotHealthyDrawerApps() {
-        runCatching {
-            val current = storeFullApps(drawerStore)
-            if (current.size >= lastHealthyDrawerApps.size && current.isNotEmpty()) {
-                lastHealthyDrawerApps = current.clone()
-                lastHealthyDrawerFlags = ModernReflect.getObjectField(drawerStore, "mModelFlags") as Int
-            }
+    private fun canRunStructuralWork(): Boolean = !edgeInProgress && !inAppReturnTransition
+
+    fun setEdgeInProgress(value: Boolean) {
+        edgeInProgress = value
+        if (!value) {
+            requestLayoutReconcile()
+            queueModelWork()
         }
     }
 
-    @Synchronized
-    fun syncStore(source: Any) {
-        if (!::store.isInitialized || disposed || synchronizing) return
+    fun onStoreChanged(source: Any) {
         if (source !== drawerStore) return
-        snapshotHealthyDrawerApps()
-        if (inAppReturnTransition) return
+        modelRevisions.invalidate()
+        queueModelWork()
+    }
+
+    // OEM model notifications may arrive off-main or while hidden. Keep the revision, not an
+    // adapter callback. At most one idle batch binds the latest snapshot when the surface is stable.
+    private fun queueModelWork() {
+        if (!::apps.isInitialized || !storeRefreshQueued.compareAndSet(false, true)) return
+        if (!apps.post {
+                if (disposed || !canRunStructuralWork()) {
+                    storeRefreshQueued.set(false)
+                    return@post
+                }
+                android.os.Looper.myQueue().addIdleHandler {
+                    storeRefreshQueued.set(false)
+                    if (!disposed && canRunStructuralWork()) {
+                        val wanted = modelRevisions.next(safeToBind = true)
+                        if (wanted != null) runCatching {
+                            shelfTrace("Shelf.bindModelIdle") {
+                                if (syncStore()) {
+                                    modelPrepared = ensureCategories()
+                                    if (modelPrepared) {
+                                        modelRevisions.applied(wanted)
+                                        ShelfDebugCapture.record(ShelfDebugJournal.Event.MODEL_BOUND, value = wanted)
+                                    }
+                                }
+                            }
+                        }.onFailure { HookLog.w("LauncherCategoryPage", "Shelf model preparation failed", it) }
+                        if (active && !colorInitialized) runCatching {
+                            shelfTrace("Shelf.colorInitIdle") {
+                                modeScope.withDrawer { ModernReflect.callMethod(controller, "initColorFilter", 0f) }
+                            }
+                            colorInitialized = true
+                        }.onFailure { HookLog.w("LauncherCategoryPage", "Shelf color filter initialization unavailable", it) }
+                    }
+                    false
+                }
+            }) storeRefreshQueued.set(false)
+    }
+
+    fun finishAppReturn() {
+        inAppReturnTransition = false
+        releaseHiddenFolder()
+        requestLayoutReconcile()
+        queueModelWork()
+    }
+
+    private fun syncStore(): Boolean {
+        if (!::store.isInitialized || disposed || synchronizing || !canRunStructuralWork()) return false
         synchronizing = true
         try {
-            val sourceApps = storeFullApps(drawerStore).takeIf { it.isNotEmpty() } ?: lastHealthyDrawerApps
-            if (sourceApps.isEmpty()) return
-            val targetApps = storeFullApps(store)
-            val count = sourceApps.size
+            val sourceApps = storeFullApps(drawerStore)?.takeIf { it.isNotEmpty() } ?: return false
+            val targetApps = storeFullApps(store) ?: return false
             val flags = ModernReflect.getObjectField(drawerStore, "mModelFlags") as Int
             val targetFlags = ModernReflect.getObjectField(store, "mModelFlags") as Int
-            if (LauncherCategoryPageRules.sameAppSnapshot(sourceApps, targetApps, flags, targetFlags)) return
-            modeScope.withDrawer { ModernReflect.callMethod(store, "setApps", sourceApps, 0, count, flags) }
-        } finally {
-            synchronizing = false
-        }
+            if (!LauncherCategoryPageRules.sameAppSnapshot(sourceApps, targetApps, flags, targetFlags)) {
+                modeScope.withDrawer { ModernReflect.callMethod(store, "setApps", sourceApps, 0, sourceApps.size, flags) }
+            }
+            return true
+        } finally { synchronizing = false }
     }
 
-    private fun storeFullApps(storeObj: Any): Array<*> {
-        val full = runCatching { ModernReflect.callMethod(storeObj, "getAllApps") as? Array<*> }.getOrNull()
-        if (full != null && full.isNotEmpty()) return full
-        val appsArr = runCatching { ModernReflect.callMethod(storeObj, "getApps") as? Array<*> }.getOrNull()
-        return appsArr ?: emptyArray<Any>()
-    }
+    private fun storeFullApps(storeObj: Any): Array<*>? =
+        runCatching { ModernReflect.callMethod(storeObj, "getAllApps") as? Array<*> }.getOrNull()
+            ?: runCatching { ModernReflect.callMethod(storeObj, "getApps") as? Array<*> }.getOrNull()
 
-    @Synchronized
-    fun ensureHealthyNativeDrawer() {
-        if (disposed || synchronizing) return
-        synchronizing = true
-        try {
-            val currentDrawerApps = storeFullApps(drawerStore)
-            val panelApps = if (::store.isInitialized) storeFullApps(store) else emptyArray<Any>()
-            val bestSnapshot = when {
-                lastHealthyDrawerApps.size >= panelApps.size && lastHealthyDrawerApps.isNotEmpty() -> lastHealthyDrawerApps
-                panelApps.isNotEmpty() -> panelApps
-                else -> currentDrawerApps
-            }
-            if (bestSnapshot.isNotEmpty() && currentDrawerApps.size < bestSnapshot.size) {
-                val flags = if (lastHealthyDrawerFlags != 0) lastHealthyDrawerFlags
-                else (ModernReflect.getObjectField(drawerStore, "mModelFlags") as? Int ?: 0)
-                ModernReflect.callMethod(drawerStore, "setApps", bestSnapshot, 0, bestSnapshot.size, flags)
-            }
-            runCatching {
-                val mainRecycler = ModernReflect.callMethod(drawer, "getMainRecyclerView") as? View
-                mainRecycler?.visibility = View.VISIBLE
-                mainRecycler?.alpha = 1f
-                val activeRecycler = ModernReflect.callMethod(drawer, "getActiveRecyclerView") as? View
-                activeRecycler?.visibility = View.VISIBLE
-                activeRecycler?.alpha = 1f
-            }
-        } finally {
-            synchronizing = false
-        }
-    }
-
-    fun ensureCategories() {
-        if (!::store.isInitialized || disposed) return
+    private fun ensureCategories(): Boolean = modeScope.withDrawer {
         val list = requireNotNull(ModernReflect.callMethod(apps, "getAppsForCategory"))
         val items = ModernReflect.callMethod(list, "getCategoryAdapterItems") as List<*>
-        val installed = storeFullApps(store)
-        if (items.isEmpty() && installed.isNotEmpty()) {
-            ModernReflect.callMethod(list, "invalidateCategoryDataFingerprint")
-            ModernReflect.setObjectField(list, "isNeedAnimation", false)
-            modeScope.withDrawer { ModernReflect.callMethod(list, "onAppsUpdated") }
-        }
+        if (items.isNotEmpty()) return@withDrawer true
+        ModernReflect.callMethod(list, "invalidateCategoryDataFingerprint")
+        ModernReflect.setObjectField(list, "isNeedAnimation", false)
+        ModernReflect.callMethod(list, "onAppsUpdated")
+        (ModernReflect.callMethod(list, "getCategoryAdapterItems") as List<*>).isNotEmpty()
     }
 
-    fun applyLayout() {
-        if (!::apps.isInitialized || disposed || layingOut) return
+    private fun categoryRecycler(): View? =
+        runCatching { ModernReflect.callMethod(apps, "getCategoryRecyclerView") as? View }.getOrNull()
+
+    private fun applyLayout(correction: Boolean = false) {
+        if (disposed || layingOut || apps.width <= 0 || apps.height <= 0) return
+        val search = view("search_container_all_apps") ?: return
+        if (search.layoutParams !is RelativeLayout.LayoutParams) return
+        val insets = ViewCompat.getRootWindowInsets(apps)
+        val status = insets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top
+            ?: (ModernReflect.getObjectField(apps, "mInsets") as Rect).top
+        val categories = categoryRecycler()
+        val colors = view("all_apps_color_filter_paged_view") as? ViewGroup
+        val inputs = LayoutInputs(
+            apps.width, apps.height, status,
+            insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0,
+            insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0,
+            layoutTopInWindow(), searchRowHeight(), layoutTop(search.parent as View),
+            categories, categories?.let(::layoutTop) ?: 0,
+            view("apps_list_view_search"), colors, layoutTargets(colors),
+        )
+        if (!layoutBudget.take(inputs, correction, android.os.SystemClock.uptimeMillis())) return
         layingOut = true
         try {
-            applyFullLayout()
-            val insets = ViewCompat.getRootWindowInsets(apps)
-            lastWidth = apps.width
-            lastHeight = apps.height
-            lastStatus = insets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: -1
-            lastNavigation = insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
-            lastIme = insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-            layoutDirty = false
+            shelfTrace("Shelf.layout") { applyFullLayout(inputs, search) }
+            layoutPrepared = true
+            ShelfDebugCapture.record(ShelfDebugJournal.Event.LAYOUT_APPLIED,
+                value = contentTop.toLong(), aux = inputs.categoryTop.toLong(), flags = if (correction) 1 else 0)
         } finally { layingOut = false }
     }
 
-    fun prepareHorizontalEntry() {
-        applyLayout()
-        forceFullScreenWallpaperBlur()
-        topBlur?.warmUpBlur()
-        modeScope.withDrawer { ModernReflect.callMethod(controller, "initColorFilter", 0f) }
-    }
-
-    private fun clampVerticalTransforms() {
-        for (parent in verticalParents) {
-            if (parent.translationY != 0f) parent.translationY = 0f
-            if (parent.scaleX != 1f) parent.scaleX = 1f
-            if (parent.scaleY != 1f) parent.scaleY = 1f
+    private fun layoutTargets(colors: ViewGroup?): List<Pair<View, Int>> {
+        val result = mutableListOf<Pair<View, Int>>()
+        fun record(view: View?) {
+            if (view == null) return
+            result.add(view to layoutTop(view))
+            result.add(view to view.height)
         }
-        view("search_container_all_apps")?.let { if (it.translationY != 0f) it.translationY = 0f }
+        record(runCatching { ModernReflect.callMethod(apps, "getMainRecyclerView") as? View }.getOrNull())
+        record(view("apps_list_view_search"))
+        record(view("apps_list_view_search_animate"))
+        if (colors != null) for (index in 0 until colors.childCount) {
+            val page = colors.getChildAt(index) as? ViewGroup ?: continue
+            record(page)
+            val title = page.findViewById<View>(resourceId("title_color_filter"))
+            record(title)
+            if (title != null) result.add(title to (title.layoutParams?.height ?: 0))
+            record(page.findViewById(resourceId("apps_list_view_color_filter")))
+        }
+        return result
     }
 
-    private fun applyFullLayout() {
+    private fun searchRowHeight(): Int = maxOf(dimension("all_apps_search_content_height"),
+        view("drawer_search_container_bg")?.measuredHeight ?: 0, view("color_filter_container_view")?.measuredHeight ?: 0)
+
+    // Ignore running translation animations: calculate an anchor from layout positions.
+    private fun layoutTopInWindow(): Int = layoutTopTo(apps, activity.window.decorView)
+
+    private fun applyFullLayout(inputs: LayoutInputs, search: View) {
         resetVerticalPadding(apps)
         apps.clipChildren = true
         for (parent in verticalParents) {
             resetVerticalPadding(parent)
-            if (active) {
-                parent.translationY = 0f
-                parent.scaleX = 1f
-                parent.scaleY = 1f
-            }
             val params = parent.layoutParams as? ViewGroup.MarginLayoutParams
             if (params != null && (params.topMargin != 0 || params.bottomMargin != 0)) {
                 params.topMargin = 0
@@ -873,7 +691,6 @@ internal class LauncherCategoryPanel(
         for (name in listOf("drawer_tab_view", "category_tab_header", "category_tab", "all_apps_menu", "all_apps_header")) {
             view(name)?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
         }
-        val search = view("search_container_all_apps") ?: return
         val params = search.layoutParams as? RelativeLayout.LayoutParams ?: return
         val rowWidth = LauncherCategoryPageRules.searchRowWidth(apps.width, dimension("category_folder_padding_start"))
         if (rowWidth > 0 && params.width != rowWidth) {
@@ -888,30 +705,15 @@ internal class LauncherCategoryPanel(
             params.marginStart = 0
             params.marginEnd = 0
             search.layoutParams = params
-            ModernReflect.callMethod(search, "resetColorFilter", false)
+            runCatching { ModernReflect.callMethod(search, "resetColorFilter", false) }
+                .onFailure { HookLog.w("LauncherCategoryPage", "Shelf search color reset unavailable", it) }
         }
-        val insets = ViewCompat.getRootWindowInsets(apps)
-        val status = insets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: (ModernReflect.getObjectField(apps, "mInsets") as Rect).top
-        val navigation = insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
-        val ime = insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-        val rootTop = windowTop(apps)
-        val rowHeight = maxOf(
-            dimension("all_apps_search_content_height"),
-            view("drawer_search_container_bg")?.measuredHeight ?: 0,
-            view("color_filter_container_view")?.measuredHeight ?: 0,
-        )
-        val layout = LauncherCategoryPageRules.layout(status, rootTop, rowHeight, navigation, ime, apps.resources.displayMetrics.density)
+        val navigation = inputs.navigation
+        val ime = inputs.ime
+        val rowHeight = inputs.searchHeight
+        val layout = LauncherCategoryPageRules.layout(inputs.status, inputs.rootTop, rowHeight, navigation, ime, apps.resources.displayMetrics.density)
         contentTop = layout.contentTop
-        statusTop = (status - rootTop).coerceAtLeast(0)
-        topBlur?.let { blur ->
-            val blurParams = blur.layoutParams as RelativeLayout.LayoutParams
-            if (blurParams.height != contentTop) {
-                blurParams.height = contentTop
-                blur.layoutParams = blurParams
-            }
-            blur.updateFade(statusTop)
-        }
-        val rowTop = (layout.searchTop - (windowTop(search.parent as View) - rootTop)).coerceAtLeast(0)
+        val rowTop = (layout.searchTop - inputs.searchParentTop).coerceAtLeast(0)
         if (params.getRule(RelativeLayout.ALIGN_PARENT_BOTTOM) != 0 ||
             params.getRule(RelativeLayout.ALIGN_PARENT_TOP) == 0 || params.topMargin != rowTop || params.bottomMargin != 0
         ) {
@@ -922,7 +724,6 @@ internal class LauncherCategoryPanel(
             search.layoutParams = params
         }
         if (search.paddingBottom != 0) search.setPadding(search.paddingLeft, search.paddingTop, search.paddingRight, 0)
-        if (search.translationY != 0f) search.translationY = 0f
         for (name in listOf("all_apps_tabs_view_pager", "all_apps_search", "all_apps_color_filter_paged_view")) {
             val container = view(name) ?: continue
             if (container is ViewGroup) {
@@ -943,7 +744,7 @@ internal class LauncherCategoryPanel(
             }
         }
         val recyclers = listOfNotNull(
-            ModernReflect.callMethod(apps, "getCategoryRecyclerView"),
+            inputs.categories,
             ModernReflect.callMethod(apps, "getMainRecyclerView"),
             view("apps_list_view_search"), view("apps_list_view_search_animate"),
         )
@@ -953,13 +754,14 @@ internal class LauncherCategoryPanel(
             val bottomPadding = if (isSearch) layout.bottomInset - ime.coerceAtLeast(0)
                 else navigation.coerceAtLeast(0) + (8 * apps.resources.displayMetrics.density).toInt()
             val topPadding = LauncherCategoryPageRules.contentPadding(layout.contentTop, layoutTop(view))
+            view.isVerticalFadingEdgeEnabled = false
             if (view.paddingTop != topPadding || view.paddingBottom != bottomPadding) {
                 view.setPadding(view.paddingLeft, topPadding, view.paddingRight, bottomPadding)
             }
             view.clipChildren = true
             view.clipToPadding = false
         }
-        val colors = view("all_apps_color_filter_paged_view") as? ViewGroup ?: return
+        val colors = inputs.colors as? ViewGroup ?: return
         for (index in 0 until colors.childCount) {
             val page = colors.getChildAt(index) as? ViewGroup ?: continue
             val recycler = page.findViewById<ViewGroup>(resourceId("apps_list_view_color_filter")) ?: continue
@@ -993,199 +795,106 @@ internal class LauncherCategoryPanel(
             recycler.clipToPadding = false
             recycler.clipChildren = true
             val pivot = layout.searchTop + rowHeight / 2f - pageTop
-            ModernReflect.setObjectField(colors, "serachContainerCenterHeight", page.height - pivot)
-            page.pivotY = pivot
+            val center = page.height - pivot
+            if (ModernReflect.getObjectField(colors, "serachContainerCenterHeight") != center)
+                ModernReflect.setObjectField(colors, "serachContainerCenterHeight", center)
+            if (page.pivotY != pivot) page.pivotY = pivot
         }
     }
 
-    private var pullTriggeredThisGesture = false
-
-    /**
-     * Root-Cause Fix for Pull-Down-to-Search on the App Library Main Page:
-     *
-     * Why the previous `setOnTouchListener` on `CategoryRecyclerView` didn't work reliably:
-     * 1. `OplusAllAppsRecyclerView.onInterceptTouchEvent` / `onTouchEvent` consumes vertical drags and
-     *    overscroll/spring bounce internally, and can either swallow or cancel `OnTouchListener` or
-     *    ignore `ACTION_DOWN` when the user starts their pull on a category folder card (`CategoryFolderIcon`
-     *    is clickable, so `CategoryFolderIcon` consumes `ACTION_DOWN` and `RecyclerView`'s `OnTouchListener`
-     *    NEVER receives `ACTION_DOWN`!).
-     * 2. It previously waited until `ACTION_UP` and required a huge 96dp pull, and `findSearchContainer()`
-     *    only matched the exact class name `LauncherAppsSearchContainerLayout` (ignoring subclasses or
-     *    inner `COUISearchBar` click listeners).
-     *
-     * How `handlePullToSearchTouch(event)` fixes it:
-     * - Invoked directly from `Launcher.dispatchTouchEvent` before any child card consumes `ACTION_DOWN`!
-     * - Checks that the panel is active, no subfolder is open (`findOpenPanelFolder() == null`), not already
-     *   in search mode, and `CategoryRecyclerView` is scrolled to the top (`!canScrollVertically(-1)`).
-     * - As soon as the user pulls down (`dy > pullThreshold`, ~52dp) with a predominantly vertical gesture
-     *   (`dy > abs(dx) * 1.3f`), it triggers `openSearch()` IMMEDIATELY during `ACTION_MOVE` (just like iOS
-     *   Spotlight / App Library pull-down search!) and returns `true` so the underlying category card
-     *   isn't accidentally clicked when the finger lifts!
-     */
-    fun handlePullToSearchTouch(event: MotionEvent, cancelChildTouches: () -> Unit): Boolean {
-        if (!active || !::apps.isInitialized || disposed) return false
-        val list = runCatching { ModernReflect.callMethod(apps, "getCategoryRecyclerView") as? View }.getOrNull()
-            ?: return false
-        if (pullSlop <= 0f) {
-            pullSlop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
-            pullThreshold = LauncherCategoryPageRules.pullToSearchThresholdPx(
-                activity.resources.displayMetrics.density,
-            )
+    fun handlePullToSearchTouch(event: MotionEvent, eligibleAtDown: Boolean, cancelChildTouches: () -> Unit): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return finishPullGesture()
+            MotionEvent.ACTION_POINTER_DOWN -> pullGesture.anotherPointer()
         }
+        if (pullGesture.claimed) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                pullTriggeredThisGesture = false
-                pullPointer = event.getPointerId(0)
-                pullDownY = event.rawY
-                pullDownX = event.rawX
-                val folderOpen = findOpenPanelFolder() != null
-                val inListBounds = runCatching {
-                    val r = Rect()
-                    list.getGlobalVisibleRect(r) && r.contains(event.rawX.toInt(), event.rawY.toInt())
-                }.getOrDefault(false)
-                pullAtTop = inListBounds && !folderOpen && !isSearching() && !list.canScrollVertically(-1)
+                val list = if (eligibleAtDown && active && !disposed) categoryRecycler() else null
+                pullList = list?.takeIf {
+                    it.isShown && !it.canScrollVertically(-1) && findOpenPanelFolder() == null &&
+                        zoomClosing == null && it.screenVisibleRect()?.contains(event.rawX.toInt(), event.rawY.toInt()) == true
+                }
+                pullGesture.down(event.getPointerId(0), event.rawX, event.rawY, pullList != null)
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!pullAtTop || pullTriggeredThisGesture) return pullTriggeredThisGesture
-                if (findOpenPanelFolder() != null || isSearching() || list.canScrollVertically(-1)) {
-                    pullAtTop = false
-                    return false
-                }
-                val index = event.findPointerIndex(pullPointer)
-                if (index < 0) return false
-                val dy = event.rawY - pullDownY
-                val dx = event.rawX - pullDownX
-                if (dy < -pullSlop || kotlin.math.abs(dx) > pullSlop * 1.5f && kotlin.math.abs(dx) > dy) {
-                    pullAtTop = false
-                    return false
-                }
-                if (dy > kotlin.math.abs(dx) * 1.25f &&
-                    LauncherCategoryPageRules.shouldOpenPullSearch(dy.toInt(), pullThreshold)
+                if (!pullGesture.tracking) return false
+                val list = pullList
+                if (pullGesture.move(event.getPointerId(0), event.rawX, event.rawY,
+                        active && list?.canScrollVertically(-1) == false, false, touchSlop, pullThreshold) ==
+                    ShelfVerticalGesture.Decision.Claim
                 ) {
-                    pullTriggeredThisGesture = true
-                    pullAtTop = false
+                    if (isSearching() || findOpenPanelFolder() != null || zoomClosing != null || findSearchContainer() == null) {
+                        finishPullGesture()
+                        return false
+                    }
+                    pullGesture.claim()
                     cancelChildTouches()
-                    openSearch()
+                    if (!openSearch()) HookLog.w("LauncherCategoryPage", "Pull-to-search could not open search")
                     return true
                 }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val wasTriggered = pullTriggeredThisGesture
-                pullAtTop = false
-                pullTriggeredThisGesture = false
-                if (wasTriggered) return true
             }
         }
         return false
     }
 
-    private var pullDownX = 0f
-
-    private val pullSearchTouchListener = View.OnTouchListener { _, _ -> false }
-
-    /**
-     * Smoothly closes an expanded `CategoryFolder` back into its 2x2 category card on the
-     * App Library grid (the exact reverse of the folder expand zoom animation!).
-     *
-     * Root-Cause Fix for Screenshot `2451.jpg` ("Opening a subfolder and swiping up the bottom
-     * gesture bar causes the subfolder to drop like a waterfall into a completely blank blurred
-     * screen, then abruptly pop the App Library grid back in"):
-     *
-     * Why did that waterfall drop + blank blur screen (`2451.jpg`) happen?
-     * When a `CategoryFolder` is open on ColorOS 17 and the user swipes up from the bottom bar
-     * (or triggers back/home):
-     * 1. Native `NavBarToHomeTouchController` / `onNewIntent(ACTION_MAIN)` / `CategoryFolder.closeQuitAllApp(true)`
-     *    runs the "Quit All Apps to Home" animation — which slides the folder straight DOWN like a
-     *    waterfall while keeping `apps_view_translate`'s folder blur (`RenderEffect`) and `categories.alpha = 0f`!
-     * 2. Because `categories.alpha` is still `0f` while the folder drops down, the screen becomes
-     *    100% empty blurred wallpaper (`2451.jpg`) until the animation finishes and `releaseClosedFolder`
-     *    snaps `categories.alpha = 1f` back in!
-     *
-     * How `animateCloseOpenSubFolder(folder)` fixes it:
-     * Instead of letting native `closeQuitAllApp` or `NavBarToHomeTouchController` run a waterfall drop,
-     * we invoke the folder's standard zoom-back-to-icon animation (`close(true)` / `animateClosed()`
-     * inside `modeScope.withDrawer`) AND simultaneously fade the 2-column category grid (`categories`)
-     * and search bar back in while clearing the folder backdrop blur!
-     */
+    /** Let the OEM folder animator own both zoom and backdrop until closeComplete. */
     fun animateCloseOpenSubFolder(folder: ViewGroup): Boolean {
-        if (!active || !::apps.isInitialized || disposed) return false
-        return runCatching {
-            // Immediately ensure the underlying 2-column category grid and search bar are visible
-            // so as the folder zooms back into its 2x2 card, the App Library is already right behind it
-            // (never a blank blurred void like 2451.jpg!).
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                view("apps_view_translate")?.setRenderEffect(null)
+        if (!active || disposed || !folder.isAttachedToWindow || !ownsFolder(folder)) return false
+        if (zoomClosing === folder) return true
+        if (immediateClose === folder) return false
+        zoomClosing = folder
+        invokingZoomClose = folder
+        val accepted = try {
+            runCatching {
+                modeScope.withDrawer { ModernReflect.callMethod(folder, "close", true) }
+                true
+            }.getOrElse {
+                if (zoomClosing === folder) zoomClosing = null
+                HookLog.w("LauncherCategoryPage", "Native folder zoom close unavailable", it)
+                false
             }
-            for (parent in verticalParents) {
-                parent.visibility = View.VISIBLE
-                parent.alpha = 1f
-                parent.translationY = 0f
-                parent.scaleX = 1f
-                parent.scaleY = 1f
-            }
-            view("search_container_all_apps")?.apply {
-                visibility = View.VISIBLE
-                alpha = 1f
-                translationY = 0f
-            }
-            val categories = runCatching { ModernReflect.callMethod(apps, "getCategoryRecyclerView") as? ViewGroup }.getOrNull()
-            if (categories != null) {
-                categories.visibility = View.VISIBLE
-                categories.alpha = 1f
-                categories.translationY = 0f
-                for (i in 0 until categories.childCount) {
-                    categories.getChildAt(i)?.apply {
-                        visibility = View.VISIBLE
-                        alpha = 1f
-                    }
-                }
-            }
-            forceFullScreenWallpaperBlur()
-
-            // Trigger the native zoom-to-folder-icon close animation on CategoryFolder
-            modeScope.withDrawer {
-                val closedWithAnim = runCatching {
-                    ModernReflect.callMethod(folder, "close", true)
-                    true
-                }.getOrElse {
-                    runCatching {
-                        ModernReflect.callMethod(folder, "animateClosed")
-                        true
-                    }.getOrDefault(false)
-                }
-                if (!closedWithAnim) {
-                    closeFolderImmediatelyForExpiredReturn(folder)
-                }
-            }
-            true
-        }.onFailure {
-            HookLog.w("LauncherCategoryPage", "Failed to animate subfolder close, falling back to immediate close", it)
-            runCatching { closeFolderImmediatelyForExpiredReturn(folder) }
-        }.getOrDefault(false)
+        } finally { invokingZoomClose = null }
+        if (accepted && zoomClosing === folder) {
+            val timeout = (1_500 * android.animation.ValueAnimator.getDurationScale().coerceAtLeast(1f)).toLong()
+            val ticket = ++zoomGeneration
+            apps.postDelayed({
+                if (disposed || !active || zoomClosing !== folder || ticket != zoomGeneration) return@postDelayed
+                ShelfDebugCapture.record(ShelfDebugJournal.Event.FOLDER_CLOSE_TIMEOUT)
+                HookLog.w("LauncherCategoryPage", "Native folder zoom did not complete; releasing panel")
+                runCatching { closeFolderImmediatelyForExpiredReturn(folder) }
+                    .onFailure { HookLog.w("LauncherCategoryPage", "Folder zoom recovery failed", it) }
+            }, timeout)
+        }
+        return accepted
     }
 
     /**
      * Enters the native app search and pops up the IME keyboard, identical to tapping the top search bar.
      */
     fun openSearch(): Boolean {
+        ShelfDebugCapture.record(ShelfDebugJournal.Event.SEARCH_REQUEST, value = 1)
+        val result = openSearchInternal()
+        ShelfDebugCapture.record(ShelfDebugJournal.Event.SEARCH_RESULT, value = if (result) 1 else 0)
+        return result
+    }
+
+    private fun openSearchInternal(): Boolean {
         if (!::apps.isInitialized || disposed || !active) return false
         if (isSearching()) return false
         val container = findSearchContainer() ?: return false
         return runCatching {
             modeScope.withDrawer {
-                val invoked = runCatching {
+                runCatching {
                     ModernReflect.callMethod(container, "onSearchBarClick")
                     true
                 }.getOrElse {
-                    // Fallback: click the search bar view or container directly
                     val bar = view("drawer_search_container_bg")
                         ?: runCatching { ModernReflect.callMethod(apps, "getSearchView") as? View }.getOrNull()
                         ?: container
                     bar.performClick()
                 }
-                invoked
             }
-            true
         }.onFailure {
             HookLog.w("LauncherCategoryPage", "Category pull-to-search unavailable", it)
         }.getOrDefault(false)
@@ -1213,26 +922,6 @@ internal class LauncherCategoryPanel(
     private fun isSearching(): Boolean =
         runCatching { ModernReflect.callMethod(apps, "hasEnterSearchMode") == true }.getOrDefault(false)
 
-    private fun attachPullToSearch() {
-        if (pullSearchTarget != null) return
-        val list = runCatching { ModernReflect.callMethod(apps, "getCategoryRecyclerView") as? View }
-            .getOrNull()
-            ?: runCatching { ModernReflect.callMethod(apps, "getMainRecyclerView") as? View }.getOrNull()
-            ?: return
-        pullSlop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
-        pullThreshold = LauncherCategoryPageRules.pullToSearchThresholdPx(
-            activity.resources.displayMetrics.density,
-        )
-        list.setOnTouchListener(pullSearchTouchListener)
-        pullSearchTarget = list
-    }
-
-    private fun detachPullToSearch() {
-        pullSearchTarget?.setOnTouchListener(null)
-        pullSearchTarget = null
-        pullAtTop = false
-    }
-
     fun syncSearchBackground(searchBar: View, bounds: Rect) {
         if (!::apps.isInitialized || disposed || bounds.isEmpty || searchBackgroundBounds == bounds) return
         val background = view("drawer_search_container_bg") ?: return
@@ -1242,23 +931,12 @@ internal class LauncherCategoryPanel(
         background.invalidateOutline()
     }
 
-    fun prepareIconReturn(folder: ViewGroup? = null) {
-        clampVerticalTransforms()
-        lockPanelSurfaceVisible(keepExpandedFolder = folder)
-        if (layoutDirty) applyLayout()
-        if (!active) return
-        for (root in listOfNotNull(apps, folder)) {
-            if (!root.isAttachedToWindow || !root.isLayoutRequested || root.width <= 0 || root.height <= 0) continue
-            root.measure(
-                View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(root.height, View.MeasureSpec.EXACTLY),
-            )
-            root.layout(root.left, root.top, root.right, root.bottom)
-        }
+    fun onNativePadding(view: View) {
+        if (!active || disposed) return
+        // Request a bounded correction only when the native holder really changed the top padding.
+        if (view.paddingTop != LauncherCategoryPageRules.contentPadding(contentTop, layoutTop(view)))
+            requestLayoutReconcile(correction = true)
     }
-
-    fun fadeBounds(view: View): LauncherCategoryPageRules.Fade =
-        LauncherCategoryPageRules.topFade(statusTop, contentTop, layoutTop(view), view.height)
 
     fun ownsStore(value: Any?): Boolean = ::store.isInitialized && store === value
 
@@ -1301,15 +979,12 @@ internal class LauncherCategoryPanel(
         if (view.paddingTop != 0 || view.paddingBottom != 0) view.setPadding(view.paddingLeft, 0, view.paddingRight, 0)
     }
 
-    private fun windowTop(view: View): Int {
-        view.getLocationInWindow(location)
-        return location[1]
-    }
+    private fun layoutTop(view: View): Int = layoutTopTo(view, apps)
 
-    private fun layoutTop(view: View): Int {
+    private fun layoutTopTo(view: View, ancestor: View): Int {
         var current = view
         var top = 0
-        while (current !== apps) {
+        while (current !== ancestor) {
             top += current.top
             current = current.parent as? View ?: break
         }
@@ -1318,27 +993,32 @@ internal class LauncherCategoryPanel(
 
     fun dispose() {
         if (disposed) return
-        detachPullToSearch()
-        commitCategoryOrder()
-        deactivate()
+        runCatching { commitCategoryOrder() }
+            .onFailure { HookLog.w("LauncherCategoryPage", "Category order commit failed", it) }
+        runCatching { deactivate() }
+            .onFailure { HookLog.w("LauncherCategoryPage", "Shelf ownership release failed", it) }
         disposed = true
         if (::apps.isInitialized) {
-            if (apps.viewTreeObserver.isAlive) {
-                apps.viewTreeObserver.removeOnPreDrawListener(layoutListener)
-                apps.viewTreeObserver.removeOnGlobalLayoutListener(globalLayoutListener)
-            }
-            ModernReflect.setObjectField(activity, "mAppsView", apps)
-            ModernReflect.setObjectField(activity, "mAllAppsController", if (::controller.isInitialized) controller else drawerController)
-            try { (apps.parent as? ViewGroup)?.removeView(apps) }
-            finally {
-                ModernReflect.setObjectField(activity, "mAppsView", drawer)
-                ModernReflect.setObjectField(activity, "mAllAppsController", drawerController)
+            runCatching {
+                if (apps.viewTreeObserver.isAlive) {
+                    apps.viewTreeObserver.removeOnGlobalLayoutListener(globalLayoutListener)
+                }
+            }.onFailure { HookLog.w("LauncherCategoryPage", "Panel observer cleanup failed", it) }
+            try {
+                ModernReflect.setObjectField(activity, "mAppsView", apps)
+                ModernReflect.setObjectField(activity, "mAllAppsController", if (::controller.isInitialized) controller else drawerController)
+                (apps.parent as? ViewGroup)?.removeView(apps)
+            } catch (error: Throwable) {
+                HookLog.w("LauncherCategoryPage", "Panel detach failed", error)
+            } finally {
+                runCatching { ModernReflect.setObjectField(activity, "mAppsView", drawer) }
+                runCatching { ModernReflect.setObjectField(activity, "mAllAppsController", drawerController) }
             }
             runCatching { ModernReflect.callMethod(activity, "removeOnDeviceProfileChangeListener", apps) }
         }
-        panelListeners.forEach { listeners().remove(it) }
+        runCatching { panelListeners.forEach { listeners().remove(it) } }
         if (::controller.isInitialized) runCatching { ModernReflect.callMethod(activity, "removeOnDeviceProfileChangeListener", controller) }
-        if (::store.isInitialized) unregisterStore(store)
+        if (::store.isInitialized) runCatching { unregisterStore(store) }
     }
 
     private fun view(name: String): View? {

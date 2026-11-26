@@ -11,43 +11,6 @@ internal object LauncherCategoryPageRules {
 
     fun handOffDesktopTouch(direction: Direction, complete: Boolean): Boolean = !showCategories(direction, complete)
 
-    /**
-     * Root-Cause Fix for "Idle Swipe Bounces Back Multiple Times Before Entering":
-     * Previously, `canClaimSwipe` rejected the swipe if `event.eventTime - event.downTime >= longPressMillis`
-     * (400ms). When the user hadn't swiped for a while, or rested their thumb slightly before dragging,
-     * or started dragging across the last page boundary (`waitingForEdge`), `eventTime - downTime`
-     * easily exceeded 400ms right as `canStart` became true! That caused `canClaimSwipe` to abort
-     * the gesture mid-swipe, snapping the workspace back repeatedly!
-     * Now we only block if `categoryDragging` is active; native long-press on icons is already
-     * guarded by `isDragging` and `topView != null` in `canBegin()`.
-     */
-    fun canClaimSwipe(categoryDragging: Boolean, heldMillis: Long, longPressMillis: Int): Boolean =
-        !categoryDragging
-
-    fun retainAppReturn(panelActive: Boolean, enteredFromEdge: Boolean, launchedFromPanel: Boolean, transitioning: Boolean): Boolean =
-        panelActive && enteredFromEdge && launchedFromPanel && !transitioning
-
-    const val FOLDER_RETURN_THRESHOLD_MS = 5_000L
-
-    fun shouldReturnToFolder(
-        elapsedMs: Long,
-        thresholdMs: Long = FeatureConfig.currentFolderThresholdMs(),
-    ): Boolean = elapsedMs <= thresholdMs.coerceAtLeast(0L)
-
-    fun retainFolderForReturn(
-        panelActive: Boolean,
-        enteredFromEdge: Boolean,
-        launchedFromPanel: Boolean,
-        sameFolder: Boolean,
-        elapsedMs: Long,
-        thresholdMs: Long = FeatureConfig.currentFolderThresholdMs(),
-    ): Boolean =
-        panelActive && enteredFromEdge && launchedFromPanel && sameFolder &&
-            shouldReturnToFolder(elapsedMs, thresholdMs)
-
-    fun isPanelTouch(focused: Boolean, resumed: Boolean?, appClosing: Boolean?, returnGestureActive: Boolean?): Boolean =
-        focused && resumed == true && appClosing == false && returnGestureActive == false
-
     fun categoryOrder(current: List<String>, saved: List<String>): List<String> {
         val remaining = current.toMutableSet()
         val ordered = saved.filter { remaining.remove(it) }
@@ -87,14 +50,7 @@ internal object LauncherCategoryPageRules {
 
     fun listImeInset(searchResults: Boolean, imeInset: Int): Int = if (searchResults) imeInset.coerceAtLeast(0) else 0
 
-    /**
-     * Root-Cause Fix for "Idle Swipe Bounces Back":
-     * On ColorOS 17, after the workspace sits idle on the rightmost page, overscroll / page-damping
-     * or sub-pixel scroll offset can leave `workspace.scrollX` differing from `getScrollForPage(entryPage)`
-     * by more than 1x `touchSlop` (or overscrolled past `edgeScroll` in the swipe direction).
-     * We allow a generous tolerance (`max(tolerance * 4, 64)`) and also treat any scroll position
-     * already past `edgeScroll` in the enter direction as being at the entry edge.
-     */
+    // Treat minor settled-page overscroll as the same edge, in the correct layout direction.
     fun isAtEntryEdge(scroll: Int, edgeScroll: Int, tolerance: Int, rtl: Boolean = false): Boolean {
         val tol = maxOf(tolerance.coerceAtLeast(0) * 4, 64).toLong()
         val diff = scroll.toLong() - edgeScroll.toLong()
@@ -118,9 +74,7 @@ internal object LauncherCategoryPageRules {
 
     fun entryPage(current: Int, next: Int, count: Int, panels: Int, rtl: Boolean): Int {
         val destination = if (next in 0 until count) next else current
-        if (isRightmostPage(destination, count, panels, rtl)) return destination
-        if (isRightmostPage(current, count, panels, rtl)) return current
-        return -1
+        return if (isRightmostPage(destination, count, panels, rtl)) destination else -1
     }
 
     fun continuedDelta(dx: Float, startingFraction: Float, width: Float, direction: Direction): Float {
@@ -144,18 +98,7 @@ internal object LauncherCategoryPageRules {
         return (forwardDistance(dx, direction) / width).coerceIn(0f, 1f)
     }
 
-    /**
-     * Root-Cause Fix for "Swipe Bounces Back Multiple Times Before Entering":
-     * Previously, if `abs(speed) <= flingThreshold` (e.g. a medium swipe or when `mFlingThresholdVelocity`
-     * on ColorOS 17 is very high, ~1500+ px/s), it fell back to `distance > width * 0.4f` (40% of screen width!).
-     * A natural single-thumb swipe across the screen is typically 22%–35% of screen width, so if the user's
-     * release velocity was slightly below `mFlingThresholdVelocity`, it bounced back (`complete = false`)
-     * over and over until they swiped extra hard or extra far!
-     * Now:
-     * 1. We cap the effective fling threshold to a responsive range and require `speed > 0f`.
-     * 2. As long as the user doesn't fling backward (`speed >= -effectiveFling * 0.35f`), a swipe distance of
-     *    `width * 0.22f` (22% of screen width) completes the transition smoothly on the first try.
-     */
+    // Use a moderate distance for slow drags; reversing hard at release cancels the swipe.
     fun shouldComplete(dx: Float, width: Float, velocity: Float, direction: Direction, flingThreshold: Float): Boolean {
         if (!dx.isFinite() || !width.isFinite() || width <= 0f || !velocity.isFinite()) return false
         val distance = forwardDistance(dx, direction)
@@ -185,6 +128,4 @@ internal object LauncherCategoryPageRules {
         return (PULL_TO_SEARCH_DP * scale).roundToInt().coerceAtLeast(1)
     }
 
-    fun shouldOpenPullSearch(pullPx: Int, thresholdPx: Int): Boolean =
-        pullPx >= thresholdPx.coerceAtLeast(1)
 }

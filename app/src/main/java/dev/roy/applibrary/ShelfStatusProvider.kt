@@ -9,7 +9,9 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Process
+import android.os.Parcel
 import dev.roy.applibrary.lsp.FeatureConfig
+import dev.roy.applibrary.lsp.ShelfDebugCapture
 
 /**
  * Cross-process Binder heartbeat & status bridge between com.android.launcher and Shelf Manager.
@@ -33,10 +35,13 @@ class ShelfStatusProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         when (method) {
             METHOD_REPORT -> {
-                if (extras == null) return null
+                val ctx = context ?: return null
+                val launcherUid = runCatching { ctx.packageManager.getPackageUid(AppLibraryModule.LAUNCHER_PACKAGE, 0) }.getOrNull()
+                if (extras == null || launcherUid == null || Binder.getCallingUid() != launcherUid) return null
+                val token = extras.getBinder(EXTRA_BINDER) ?: return null
                 synchronized(lock) {
-                    launcherBinder = extras.getBinder(EXTRA_BINDER)
-                    launcherPid = extras.getInt(EXTRA_PID, -1)
+                    launcherBinder = token
+                    launcherPid = Binder.getCallingPid()
                     hookStatus = extras.getString(EXTRA_STATUS, FeatureConfig.STATUS_INSTALLED)
                     hookDetail = extras.getString(EXTRA_DETAIL, "") ?: ""
                     reportTimeMillis = System.currentTimeMillis()
@@ -48,10 +53,10 @@ class ShelfStatusProvider : ContentProvider() {
                     ?.putString(FeatureConfig.STATUS_DETAIL_KEY, hookDetail)
                     ?.putLong(FeatureConfig.STATUS_TIME_KEY, reportTimeMillis)
                     ?.apply()
-                return Bundle().apply { putBoolean("ok", true) }
+                return Bundle().apply { putInt(EXTRA_MANAGER_UID, Process.myUid()) }
             }
             METHOD_QUERY -> {
-                return querySnapshotBundle()
+                return if (Binder.getCallingUid() == Process.myUid()) querySnapshotBundle() else null
             }
         }
         return null
@@ -95,7 +100,53 @@ class ShelfStatusProvider : ContentProvider() {
         private var folderThresholdMs: Long = FeatureConfig.DEFAULT_FOLDER_RETURN_THRESHOLD_MS
 
         /** Process-local heartbeat token held alive by the hooked com.android.launcher process. */
-        private val heartbeatToken: Binder by lazy { Binder() }
+        private const val EXTRA_MANAGER_UID = "manager_uid"
+        private const val DEBUG_DESCRIPTOR = "dev.roy.applibrary.debug.v1"
+        private const val START_CAPTURE = IBinder.FIRST_CALL_TRANSACTION
+        private const val STOP_AND_READ = IBinder.FIRST_CALL_TRANSACTION + 1
+        @Volatile private var managerUid = -1
+
+        // The capability is never returned by the exported provider. It is accessed only in the
+        // manager process and rechecks the caller UID on every debug transaction.
+        private val heartbeatToken: Binder by lazy {
+            object : Binder() {
+                override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                    if (code != START_CAPTURE && code != STOP_AND_READ) return super.onTransact(code, data, reply, flags)
+                    if (managerUid < 0 || Binder.getCallingUid() != managerUid || reply == null) return false
+                    data.enforceInterface(DEBUG_DESCRIPTOR)
+                    data.enforceNoDataAvail()
+                    if (code == START_CAPTURE) {
+                        if (!FeatureConfig.enabled) return false
+                        ShelfDebugCapture.start()
+                        reply.writeNoException()
+                    } else {
+                        val snapshot = ShelfDebugCapture.stopAndSnapshot()
+                        reply.writeNoException()
+                        reply.writeString("Shelf interaction debug v1 · ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n$snapshot")
+                    }
+                    return true
+                }
+            }
+        }
+
+        internal fun startDebugCapture() { debugCommand(START_CAPTURE) }
+        internal fun stopDebugCapture(): String = requireNotNull(debugCommand(STOP_AND_READ))
+
+        private fun debugCommand(code: Int): String? {
+            val token = synchronized(lock) { launcherBinder?.takeIf { it.isBinderAlive } }
+                ?: error("Launcher not connected")
+            val input = Parcel.obtain()
+            val output = Parcel.obtain()
+            try {
+                input.writeInterfaceToken(DEBUG_DESCRIPTOR)
+                check(token.transact(code, input, output, 0)) { "Launcher rejected debug command" }
+                output.readException()
+                return if (code == STOP_AND_READ) output.readString() else null
+            } finally {
+                output.recycle()
+                input.recycle()
+            }
+        }
 
         /**
          * Called from the hooked com.android.launcher process to push live status + Binder heartbeat
@@ -117,7 +168,9 @@ class ShelfStatusProvider : ContentProvider() {
                     putBoolean(EXTRA_ENABLED, enabled)
                     putLong(EXTRA_THRESHOLD_MS, thresholdMs)
                 }
-                context.contentResolver.call(CONTENT_URI, METHOD_REPORT, null, bundle)
+                val response = context.contentResolver.call(CONTENT_URI, METHOD_REPORT, null, bundle)
+                val uid = response?.getInt(EXTRA_MANAGER_UID, -1) ?: -1
+                if (uid >= 0) managerUid = uid
             }
         }
 

@@ -61,6 +61,19 @@ internal object FeatureConfig {
     @Volatile
     var onEnabled: (() -> Unit)? = null
 
+    @Volatile
+    var onDisabled: (() -> Unit)? = null
+
+    // Android preferences may retain listeners weakly. Keep the live hook listener owned here.
+    private val changeListener = SharedPreferences.OnSharedPreferenceChangeListener { sp, _ ->
+        val previous = enabled
+        readPreferences(sp)
+        if (previous != enabled) {
+            if (enabled) onEnabled?.invoke() else onDisabled?.invoke()
+        }
+        flushStatusToProvider()
+    }
+
     fun pushEntries(
         checked: Boolean,
         revision: Long,
@@ -73,20 +86,12 @@ internal object FeatureConfig {
     )
 
     fun attach(p: SharedPreferences) {
+        val previous = prefs
+        if (previous === p) return
+        runCatching { previous?.unregisterOnSharedPreferenceChangeListener(changeListener) }
         prefs = p
         refresh()
-        runCatching {
-            p.registerOnSharedPreferenceChangeListener { sp, _ ->
-                val old = enabled
-                enabled = sp.getBoolean(KEY, false)
-                folderReturnThresholdMs = sp.getLong(
-                    KEY_FOLDER_THRESHOLD_MS,
-                    DEFAULT_FOLDER_RETURN_THRESHOLD_MS,
-                ).coerceIn(0L, 60_000L)
-                if (!old && enabled) onEnabled?.invoke()
-                flushStatusToProvider()
-            }
-        }
+        runCatching { p.registerOnSharedPreferenceChangeListener(changeListener) }
     }
 
     fun bindHostContext(context: Context) {
@@ -99,13 +104,14 @@ internal object FeatureConfig {
     }
 
     fun refresh() {
-        prefs?.let {
-            enabled = it.getBoolean(KEY, false)
-            folderReturnThresholdMs = it.getLong(
-                KEY_FOLDER_THRESHOLD_MS,
-                DEFAULT_FOLDER_RETURN_THRESHOLD_MS,
-            ).coerceIn(0L, 60_000L)
-        }
+        prefs?.let(::readPreferences)
+    }
+
+    private fun readPreferences(prefs: SharedPreferences) {
+        enabled = prefs.getBoolean(KEY, false)
+        folderReturnThresholdMs = prefs.getLong(
+            KEY_FOLDER_THRESHOLD_MS, DEFAULT_FOLDER_RETURN_THRESHOLD_MS,
+        ).coerceIn(0L, 60_000L)
     }
 
     /**

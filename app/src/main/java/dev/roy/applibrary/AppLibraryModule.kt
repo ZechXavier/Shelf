@@ -52,8 +52,7 @@ class AppLibraryModule : XposedModule() {
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
         if (param.packageName != LAUNCHER_PACKAGE) return
-        val process = param.applicationInfo.processName
-        if (process != null && process.substringBefore(':') != LAUNCHER_PACKAGE) return
+        if (Application.getProcessName() != LAUNCHER_PACKAGE) return
         savedLoader = param.classLoader
         savedSourceDir = param.applicationInfo.sourceDir
         installContextHeartbeatHook()
@@ -100,11 +99,19 @@ class AppLibraryModule : XposedModule() {
                 HookLog.w(TAG, "ColorOS 17 (Android 15+) required, skipping hooks")
                 return
             }
-            savedSourceDir?.let { sourceDir ->
-                runCatching { LauncherDexResolver.bind(loader, sourceDir) }
-                    .onFailure { HookLog.w(TAG, "Launcher APK metadata unavailable", it) }
+            // Exclusive binary choice: the probe must see untouched native instances. Never
+            // fall back to the legacy clone if the observer cannot resolve this host profile.
+            val failure = if (BuildConfig.ROUTE2_LIBRARY_BUILD) {
+                dev.roy.applibrary.lsp.route2.Route2LibraryHook.install(loader)
+            } else if (BuildConfig.ROUTE2_OBSERVE_ONLY) {
+                dev.roy.applibrary.lsp.route2.Route2Observer.install(loader)
+            } else {
+                savedSourceDir?.let { sourceDir ->
+                    runCatching { LauncherDexResolver.bind(loader, sourceDir) }
+                        .onFailure { HookLog.w(TAG, "Launcher APK metadata unavailable", it) }
+                }
+                runCatching { LauncherCategoryPageHooker.hook(loader) }.getOrElse { it }
             }
-            val failure = runCatching { LauncherCategoryPageHooker.hook(loader) }.getOrElse { it }
             if (failure == null) {
                 installed.set(true)
                 FeatureConfig.reportStatus(FeatureConfig.STATUS_INSTALLED, "")

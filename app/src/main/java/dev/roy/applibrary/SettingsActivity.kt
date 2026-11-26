@@ -3,6 +3,7 @@ package dev.roy.applibrary
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -86,6 +87,14 @@ class SettingsActivity : Activity() {
     private lateinit var palette: Palette
     private val uiHandler = Handler(Looper.getMainLooper())
     private val rootExecutor = Executors.newSingleThreadExecutor()
+    private val debugExecutor = Executors.newSingleThreadExecutor()
+    private var debugBusy = false
+    private var pendingDebugExport: String? = null
+
+    private companion object {
+        const val DEBUG_EXPORT = 812
+        const val DEBUG_EXPORT_STATE = "debug_export_pending"
+    }
 
     // Views that update dynamically on status refresh
     private lateinit var heroCardContainer: FrameLayout
@@ -107,6 +116,7 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingDebugExport = savedInstanceState?.getString(DEBUG_EXPORT_STATE)
         prefs = getSharedPreferences(FeatureConfig.GROUP, MODE_PRIVATE)
         palette = resolvePalette()
         applyWindowSystemBars(palette)
@@ -141,6 +151,7 @@ class SettingsActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         uiHandler.removeCallbacksAndMessages(null)
+        debugExecutor.shutdown()
     }
 
     private fun resolvePalette(): Palette {
@@ -460,13 +471,13 @@ class SettingsActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         switchTextCol.addView(TextView(this).apply {
-            text = getString(R.string.settings_toggle)
+            text = if (BuildConfig.ROUTE2_LIBRARY_BUILD) "启用末页原生分类入口（功能原型）" else getString(R.string.settings_toggle)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTextColor(p.textPrimary)
             setTypeface(typeface, Typeface.BOLD)
         })
         switchTextCol.addView(TextView(this).apply {
-            text = getString(R.string.settings_intro)
+            text = if (BuildConfig.ROUTE2_LIBRARY_BUILD) "到桌面最后一页，从屏幕中部继续往下一页滑。使用系统抽屉动画；本原型不接管白条、概览或应用返场。" else getString(R.string.settings_intro)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(p.textSecondary)
             layoutParams = LinearLayout.LayoutParams(
@@ -560,6 +571,15 @@ class SettingsActivity : Activity() {
             })
         }
         featureCard.addView(thresholdSeekBar)
+        featureCard.addView(createHairlineDivider())
+        featureCard.addView(TextView(this).apply {
+            text = if (BuildConfig.ROUTE2_OBSERVE_ONLY) "路线二原生观察 · 开始 / 导出（不接管滑动）" else "交互调试日志 · 开始 / 导出"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(p.accent)
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(48)
+            setOnClickListener { showInteractionDebug() }
+        })
 
         saveHintView = TextView(this).apply {
             text = ""
@@ -733,6 +753,73 @@ class SettingsActivity : Activity() {
 
     private fun formatThresholdLabel(seconds: Int): String =
         if (seconds <= 0) "立即收起 (0s)" else "${seconds} 秒"
+
+    private fun showInteractionDebug() {
+        if (debugBusy) return
+        AlertDialog.Builder(this)
+            .setTitle("交互调试日志")
+            .setMessage("默认关闭。开始后回桌面复现问题，再回来点「停止并导出」。录制最多 5 分钟，仅保留最近 512 条交互事件；桌面进程重启会丢失。不录屏，不记录应用名、搜索内容，也不会自动上传。重新开始会覆盖上次记录。")
+            .setPositiveButton("开始新录制") { _, _ -> runDebugAction(start = true) }
+            .setNeutralButton("停止并导出") { _, _ -> runDebugAction(start = false) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun runDebugAction(start: Boolean) {
+        if (debugBusy) return
+        debugBusy = true
+        debugExecutor.execute {
+            val result = runCatching {
+                if (start) { ShelfStatusProvider.startDebugCapture(); null }
+                else ShelfStatusProvider.stopDebugCapture()
+            }
+            runOnUiThread {
+                debugBusy = false
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                result.onSuccess { report ->
+                    if (start) Toast.makeText(this, "录制已开始，完成后回来导出", Toast.LENGTH_LONG).show()
+                    else if (report != null && !report.contains("capture=0 ")) {
+                        pendingDebugExport = report
+                        try {
+                            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                type = "text/plain"
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                putExtra(Intent.EXTRA_TITLE, "Shelf-interaction-debug.txt")
+                            }, DEBUG_EXPORT)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            pendingDebugExport = null
+                            Toast.makeText(this, "没有可用的文件保存界面", Toast.LENGTH_LONG).show()
+                        }
+                    } else Toast.makeText(this, "当前桌面进程没有录制记录", Toast.LENGTH_LONG).show()
+                }.onFailure {
+                    Toast.makeText(this, "未连接到支持诊断的桌面作用域。请检查模块是否已启用并加载了此版本。", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingDebugExport?.let { outState.putString(DEBUG_EXPORT_STATE, it) }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != DEBUG_EXPORT) return
+        val report = pendingDebugExport
+        pendingDebugExport = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri?.scheme != "content" || report == null) return
+        debugExecutor.execute {
+            val saved = runCatching {
+                requireNotNull(contentResolver.openOutputStream(uri, "wt")).bufferedWriter(Charsets.UTF_8).use { it.write(report) }
+            }.isSuccess
+            runOnUiThread {
+                if (!isDestroyed) Toast.makeText(this, if (saved) "调试日志已保存" else "未能保存日志，可重新导出", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     private fun saveFeatureState(checked: Boolean) {
         val revision = prefs.getLong(FeatureConfig.REVISION_KEY, 0L) + 1

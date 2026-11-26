@@ -1,33 +1,24 @@
 package dev.roy.applibrary.lsp
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LauncherCategoryPageRulesTest {
     @Test
-    fun folderReturnWindowRespectsCustomThreshold() {
-        assertTrue(LauncherCategoryPageRules.shouldReturnToFolder(elapsedMs = 3_000L, thresholdMs = 5_000L))
-        assertFalse(LauncherCategoryPageRules.shouldReturnToFolder(elapsedMs = 6_000L, thresholdMs = 5_000L))
-        assertTrue(
-            LauncherCategoryPageRules.retainFolderForReturn(
-                panelActive = true,
-                enteredFromEdge = true,
-                launchedFromPanel = true,
-                sameFolder = true,
-                elapsedMs = 4_500L,
-                thresholdMs = 5_000L,
-            ),
-        )
-        assertFalse(
-            LauncherCategoryPageRules.retainFolderForReturn(
-                panelActive = true,
-                enteredFromEdge = true,
-                launchedFromPanel = true,
-                sameFolder = true,
-                elapsedMs = 5_500L,
-                thresholdMs = 5_000L,
-            ),
-        )
+    fun leavingEdgeUsesNativePageTransition() {
+        assertEquals(-1, LauncherCategoryPageRules.entryPage(2, 1, 3, 1, false))
+        assertEquals(-1, LauncherCategoryPageRules.entryPage(0, 1, 3, 1, true))
+        assertEquals(2, LauncherCategoryPageRules.entryPage(2, 2, 3, 1, false))
+        assertEquals(0, LauncherCategoryPageRules.entryPage(0, 0, 3, 1, true))
+        assertEquals(2, LauncherCategoryPageRules.entryPage(2, -1, 3, 1, false))
+    }
+    @Test
+    fun deliberateMediumSwipeCanCommitWithoutFastFling() {
+        val enter = LauncherCategoryPageRules.Direction.Enter
+        assertTrue(LauncherCategoryPageRules.shouldComplete(-250f, 1000f, 0f, enter, 1500f))
+        assertFalse(LauncherCategoryPageRules.shouldComplete(-250f, 1000f, 500f, enter, 1500f))
+        assertFalse(LauncherCategoryPageRules.shouldComplete(-100f, 1000f, 0f, enter, 1500f))
     }
 }
