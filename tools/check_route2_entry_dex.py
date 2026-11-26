@@ -82,7 +82,7 @@ def verify(apk):
         'com/android/launcher/Launcher': 'dispatchTouchEvent(Landroid/view/MotionEvent;) onResume() getStateManager() getWorkspace() getAppsView() getAllAppsController() isWorkspaceLoading() isAllAppsViewInSelectState() getDragController()',
         'com/android/launcher3/statemanager/StateManager': 'onStateTransitionEnd(Lcom/android/launcher3/statemanager/BaseState;)',
         'com/android/launcher3/allapps/OplusLauncherAllAppsContainerView': 'getAppsForCategory() getCategoryRecyclerView() getAppsStore() showTabs() needShowCategoryTab() hasEnterSearchMode() hasEnterColorMode() switchToTab(I) getCurrentPage() updateCategoryTabVisibility(ZZ) :mAH searchBackgroundAnimationsRunning() isEnterColorModeAnimationRunning()',
-        'com/android/launcher3/OplusWorkspace': 'getCurrentPage() getNextPage() getPanelCount() getPageCount() getScreenIdForPageIndex(I) isSwitchingState()',
+        'com/android/launcher3/OplusWorkspace': 'getCurrentPage() getNextPage() getPanelCount() getPageCount() getScreenIdForPageIndex(I) getScrollForPage(I) isSwitchingState() isPageInTransition()',
         'com/android/launcher3/allapps/BaseAllAppsContainerView$AdapterHolder': ':mRecyclerView :adapter getAppsListInHolder()',
         'com/android/launcher3/allapps/BaseAllAppsAdapter$CategoryAdapterItem': ':viewType :itemInfoList',
         'com/android/launcher3/model/data/AppInfo': ':componentName :user :intent :mLimitedStart isNonInstalledApp()',

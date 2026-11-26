@@ -14,6 +14,12 @@ internal class Route2TerminalGesture(
         require(flingThresholdPxPerSecond.isFinite() && flingThresholdPxPerSecond > 0f)
     }
 
+    companion object {
+        fun isSettledEdge(page: Int, next: Int, count: Int, panels: Int, rtl: Boolean,
+                          scroll: Int, anchor: Int): Boolean =
+            page == next && panels in 1..count && scroll == anchor && Rules.isRightmostPage(page, count, panels, rtl)
+    }
+
     enum class Action { Down, Move, Up, Cancel, PointerChange }
 
     /** Permitted region in the same coordinate space as every sample. Exclude reserved insets. */
@@ -131,7 +137,7 @@ internal class Route2TerminalGesture(
             sample.deviceId < 0 || sample.source <= 0
         ) return
         latestDownTime = sample.downTime
-        if (eligibility == null || sample.pointerCount != 1 || sample.pointerId < 0 ||
+        if (eligibility == null || eligibility.settledEdgeId < 0 || sample.pointerCount != 1 || sample.pointerId < 0 ||
             !eligibility.bounds.valid() || !eligibility.bounds.contains(sample.x, sample.y)
         ) return
         stream = Stream(sample, eligibility)

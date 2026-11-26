@@ -35,7 +35,10 @@ class Route2ContainmentTest(unittest.TestCase):
 
     def test_passive_drawer_experiment_is_not_installed(self):
         for owner in ('AppLibraryModule.kt', 'lsp/route2/Route2Observer.kt'):
-            self.assertNotIn('Route2OemDrawerPort', (APP / owner).read_text())
+            self.assertNotRegex((APP / owner).read_text(), r'Route2OemDrawerPort|Route2OemTerminalInput')
+        input_port = (APP / 'lsp/route2/Route2OemTerminalInput.kt').read_text()
+        self.assertNotRegex(input_port, r'MotionEvent\.obtain|dispatchTouchEvent\(|installFast|\.setAction\(')
+        self.assertIn('observer.dispatch(sample, { eligibility(sample) }, original)', input_port)
         port = (APP / 'lsp/route2/Route2OemDrawerPort.kt').read_text()
         self.assertNotRegex(port, r'installFast|switchLauncherMode|showAllAppsFromIntent|switchToTab|createAnimationToNewWorkspace|reapplyState')
         self.assertEqual(1, port.count('api.goToState.invoke('))

@@ -29,6 +29,22 @@ class Route2TerminalGestureTest {
         }
     }
 
+    @Test fun pagerAndItsScrollMustBothBeAtTheSettledEdge() {
+        assertEquals(true, Route2TerminalGesture.isSettledEdge(3, 3, 4, 1, false, 1200, 1200))
+        assertEquals(true, Route2TerminalGesture.isSettledEdge(0, 0, 4, 1, true, 0, 0))
+        assertEquals(false, Route2TerminalGesture.isSettledEdge(2, 3, 4, 1, false, 1200, 1200))
+        assertEquals(false, Route2TerminalGesture.isSettledEdge(3, 3, 4, 1, false, 1230, 1200))
+        assertEquals(false, Route2TerminalGesture.isSettledEdge(0, 0, 1, 2, true, 0, 0))
+    }
+
+    @Test fun invalidScreenIdentifiersNeverArm() {
+        val f = Fixture()
+        val invalid = f.eligible.copy(settledEdgeId = -201)
+        assertNull(f.observe(f.down, invalid))
+        assertNull(f.observe(f.move))
+        assertNull(f.observe(f.up, invalid))
+    }
+
     @Test fun onlyTheTerminalEventYieldsOneCandidate() {
         for (rtl in listOf(false, true)) {
             val f = Fixture(rtl)
