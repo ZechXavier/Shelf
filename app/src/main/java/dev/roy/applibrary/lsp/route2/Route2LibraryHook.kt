@@ -12,7 +12,6 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import dev.roy.applibrary.lsp.FeatureConfig
 import dev.roy.applibrary.lsp.HookLog
-import dev.roy.applibrary.lsp.LauncherCategoryPageRules as Rules
 import dev.roy.applibrary.lsp.LauncherCategoryPageRules.Direction
 import dev.roy.applibrary.lsp.ShelfDebugCapture
 import dev.roy.applibrary.lsp.ShelfDebugJournal.Event
@@ -25,22 +24,46 @@ import java.util.IdentityHashMap
 /** 17.3.12 experimental entry. No second drawer, state rewriting, HOME, or app-return hooks. */
 internal object Route2LibraryHook {
     private const val PREFIX = "Shelf.R2Library:"
+
+    private fun safe(action: () -> Unit) = Route2CallbackBoundary.sideEffect(
+        { HookLog.w(PREFIX, "Shelf callback failed; preserving native route", it) }, action,
+    )
+
+    private fun systemStart(a: Activity, x: Float, y: Float): Boolean {
+        val decor = a.window.decorView
+        val b = decor.screenVisibleRect() ?: return true
+        if (x < b.left || x >= b.right || y < b.top || y >= b.bottom) return true
+        val insets = decor.rootWindowInsets ?: return true
+        val system = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        val gestures = insets.getInsets(WindowInsets.Type.systemGestures() or WindowInsets.Type.mandatorySystemGestures())
+        val density = decor.resources.displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1f
+        // ColorOS can report a zero bottom inset while still reserving the white-bar region.
+        // Keep a conservative physical reserve while retaining side/back gesture protection.
+        val left = maxOf(system.left, gestures.left)
+        val top = maxOf(system.top, gestures.top)
+        val right = maxOf(system.right, gestures.right)
+        val bottom = maxOf(system.bottom, gestures.bottom, (48f * density).toInt())
+        return x < b.left + left || x >= b.right - right ||
+            y < b.top + top || y >= b.bottom - bottom
+    }
+
     fun install(loader: ClassLoader): Throwable? = runCatching {
         val windows = IdentityHashMap<Activity, Window>() // UI thread only, removed at onDestroy.
-        val drains = java.util.WeakHashMap<Activity, Boolean>()
+        val drains = java.util.WeakHashMap<Activity, Route2CallbackBoundary.Stream>()
+        val quarantined = java.util.WeakHashMap<Activity, Boolean>()
         val launcher = loader.loadClass("com.android.launcher.Launcher")
         val api = Api(loader, launcher)
         fun hook(m: Method, fn: (XposedInterface.Chain) -> Any?) = ModernHookRegistry.installFast(PREFIX + m.toGenericString(), m, XposedInterface.Hooker(fn))
         fun detach(a: Activity) {
             val s = windows.remove(a) ?: return
-            if (s.router.consuming) drains[a] = true
-            s.dispose()
+            if (s.router.consuming) s.claimedStream?.let { drains[a] = it }
+            safe { s.dispose() }
         }
         val retryAt = java.util.WeakHashMap<Activity, Long>()
         fun get(a: Activity): Window? {
             windows[a]?.let { return it }
             val now = android.os.SystemClock.uptimeMillis()
-            if (!FeatureConfig.enabled || a.isDestroyed || now < (retryAt[a] ?: 0)) return null
+            if (!FeatureConfig.enabled || a.isDestroyed || quarantined[a] == true || now < (retryAt[a] ?: 0)) return null
             if (!api.eligibleVersion(a)) {
                 retryAt[a] = Long.MAX_VALUE
                 ShelfDebugCapture.record(Event.R2_PROBE_UNAVAILABLE,value=1)
@@ -56,38 +79,79 @@ internal object Route2LibraryHook {
         hook(launcher.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)) { c ->
             val a = c.thisObject as? Activity ?: return@hook c.proceed()
             val e = c.getArg(0) as? MotionEvent ?: return@hook c.proceed()
-            if (drains[a] == true) {
-                if (e.actionMasked == MotionEvent.ACTION_DOWN) drains.remove(a) else {
-                    if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) drains.remove(a)
-                    return@hook true
+            if (Looper.myLooper() !== Looper.getMainLooper()) return@hook c.proceed()
+            val down = e.actionMasked == MotionEvent.ACTION_DOWN
+            val terminal = e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL
+            val stream = Route2CallbackBoundary.Stream(e.downTime, e.deviceId, e.source)
+            if (!FeatureConfig.enabled) detach(a)
+            if (Route2CallbackBoundary.supersedes(drains[a], stream, down)) drains.remove(a)
+            if (Route2CallbackBoundary.drains(drains[a], stream, down)) {
+                if (terminal) drains.remove(a)
+                return@hook true
+            }
+            if (!FeatureConfig.enabled || drains[a] != null || quarantined[a] == true) return@hook c.proceed()
+
+            var session = windows[a]
+            if (session == null && down && a.hasWindowFocus() && !a.isFinishing) safe {
+                // Don't even resolve content/driver on a reserved system-navigation stream.
+                if (!systemStart(a, e.rawX, e.rawY)) session = get(a)
+            }
+            val s = session ?: return@hook c.proceed()
+            if (down && s.router.consuming && !Route2CallbackBoundary.supersedes(s.claimedStream, stream, true)) {
+                return@hook c.proceed()
+            }
+            if (!down && s.observedStream != stream) return@hook c.proceed()
+            val claimed = !down && s.router.consuming && s.claimedStream == stream
+            try {
+                Route2CallbackBoundary.dispatch(
+                    wasClaimed = claimed,
+                    native = { cancel ->
+                        if (!cancel) c.proceed() as Boolean else {
+                            s.claimedStream = stream
+                            val cancelEvent = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
+                            try { c.proceed(arrayOf(cancelEvent)) as Boolean } finally { cancelEvent.recycle() }
+                        }
+                    },
+                    route = { cancel ->
+                        val used = s.touch(e, cancel)
+                        if (down && windows[a] === s) {
+                            s.observedStream = stream
+                            if (!s.router.consuming) s.claimedStream = null
+                        }
+                        used
+                    },
+                    onAdapterFailure = { failure, consumed ->
+                        quarantined[a] = true
+                        if (consumed && !terminal) drains[a] = stream
+                        detach(a)
+                        safe { HookLog.w(PREFIX, "Window retired after input failure", failure) }
+                    },
+                )
+            } finally {
+                if (terminal && drains[a] == stream) drains.remove(a)
+                if (terminal && s.observedStream == stream && !s.router.consuming) {
+                    s.observedStream = null
+                    s.claimedStream = null
                 }
             }
-            if (!FeatureConfig.enabled) {
-                detach(a)
-                if (drains[a] == true && e.actionMasked != MotionEvent.ACTION_DOWN) {
-                    if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) drains.remove(a)
-                    return@hook true
-                }
-                drains.remove(a); return@hook c.proceed()
-            }
-            val s = windows[a] ?: if (e.actionMasked == MotionEvent.ACTION_DOWN) runCatching { get(a) }.getOrNull() else null
-            if (s == null) return@hook c.proceed()
-            val used = try { s.touch(e) {
-                val cancel = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
-                try { c.proceed(arrayOf(cancel)) } finally { cancel.recycle() }
-            } } catch (x: Exception) {
-                val used = s.router.consuming
-                detach(a); HookLog.w(PREFIX,"Window detached after input failure",x); used
-            }
-            if (used) true else c.proceed()
         }
         for (name in listOf("onPause","onDestroy","onConfigurationChanged")) {
             val m = generateSequence(launcher) { it.superclass }.firstNotNullOf { k -> k.declaredMethods.firstOrNull { it.name == name && it.parameterCount == (if (name == "onConfigurationChanged") 1 else 0) } }
             hook(m) { c ->
                 val a = c.thisObject as? Activity
-                if (a != null && launcher.isInstance(a)) {
-                    if (name == "onPause") windows[a]?.pause() else detach(a)
-                    if (name == "onDestroy") drains.remove(a)
+                if (a != null && Looper.myLooper() === Looper.getMainLooper() && launcher.isInstance(a)) safe {
+                    if (name == "onPause") {
+                        try { windows[a]?.pause() } catch (failure: Exception) {
+                            quarantined[a] = true
+                            detach(a)
+                            throw failure
+                        }
+                    } else detach(a)
+                    if (name == "onDestroy") {
+                        drains.remove(a)
+                        retryAt.remove(a)
+                        quarantined.remove(a)
+                    }
                 }
                 c.proceed()
             }
@@ -95,7 +159,9 @@ internal object Route2LibraryHook {
         val end = api.managerType.declaredMethods.single { it.name == "onStateTransitionEnd" && it.parameterCount == 1 && !it.isBridge }
         hook(end) { c ->
             val r = c.proceed()
-            windows.values.firstOrNull { it.manager === c.thisObject }?.afterNativeEnd()
+            if (Looper.myLooper() === Looper.getMainLooper()) safe {
+                windows.values.firstOrNull { it.manager === c.thisObject }?.afterNativeEnd()
+            }
             r
         }
         FeatureConfig.onDisabled = { Handler(Looper.getMainLooper()).post { if (!FeatureConfig.enabled) windows.keys.toList().forEach(::detach) } }
@@ -116,7 +182,14 @@ internal object Route2LibraryHook {
         val switching = ws.getMethod("isSwitchingState")
         val selecting = launcher.getMethod("isAllAppsViewInSelectState")
         val drag = launcher.getMethod("getDragController"); val dragging = drag.returnType.getMethod("isDragging")
-        val floating = loader.loadClass("com.android.launcher3.AbstractFloatingView").getMethod("getTopOpenView",loader.loadClass("com.android.launcher3.views.ActivityContext"))
+        private val activityContext = loader.loadClass("com.android.launcher3.views.ActivityContext")
+        private val floatingView = loader.loadClass("com.android.launcher3.AbstractFloatingView")
+        val floating = floatingView.getMethod("getTopOpenView", activityContext)
+        // getTopOpenView only sees isOpen=true; an attached category folder may still be closing.
+        val attachedCategory = floatingView.getMethod("getAnyCategory", activityContext)
+        private val appsContainer = loader.loadClass("com.android.launcher3.allapps.OplusLauncherAllAppsContainerView")
+        val searchAnimating = appsContainer.getMethod("searchBackgroundAnimationsRunning")
+        val colorAnimating = appsContainer.getMethod("isEnterColorModeAnimationRunning")
         private val states = loader.loadClass("com.android.launcher3.LauncherState")
         val normal = states.getField("NORMAL").get(null); val apps = states.getField("ALL_APPS").get(null)
         private val mode = loader.loadClass("com.android.launcher.mode.LauncherModeManager")
@@ -138,29 +211,28 @@ internal object Route2LibraryHook {
         private var transaction = 0L
         private var tracker: VelocityTracker? = null
         private var x = 0f; private var y = 0f
+        var observedStream: Route2CallbackBoundary.Stream? = null
+        var claimedStream: Route2CallbackBoundary.Stream? = null
         val router = Route2EdgeInput(::begin)
         private fun log(e: Event, value: Long = 0, aux: Long = 0) = ShelfDebugCapture.record(e,id,transaction,value,aux)
         private fun norm() = api.state.invoke(manager) === api.normal
         private fun appState() = api.state.invoke(manager) === api.apps
-        fun report() { runCatching { log(Event.R2_LIBRARY_READY,slot.readiness().ordinal.toLong(), if (visible) 1 else 0) } }
-        private fun blocked() = dead || retired || !a.hasWindowFocus() || a.isDestroyed || !api.supportedMode() || api.inTransition.invoke(manager) != false || api.loading.invoke(a) == true || api.selecting.invoke(a) == true || api.dragging.invoke(api.drag.invoke(a)) == true || api.floating.invoke(null,a) != null
-        private fun systemStart(x: Float, y: Float): Boolean {
-            val decor = a.window.decorView
-            val b = decor.screenVisibleRect() ?: return true
-            if (x < b.left || x >= b.right || y < b.top || y >= b.bottom) return true
-            val insets = decor.rootWindowInsets ?: return true
-            val system = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            val gestures = insets.getInsets(WindowInsets.Type.systemGestures())
-            val density = decor.resources.displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1f
-            // ColorOS can report a zero bottom inset while still reserving the white-bar region.
-            // Keep a conservative physical reserve while retaining side/back gesture protection.
-            val left = maxOf(system.left, gestures.left)
-            val top = maxOf(system.top, gestures.top)
-            val right = maxOf(system.right, gestures.right)
-            val bottom = maxOf(system.bottom, gestures.bottom, (48f * density).toInt())
-            return x < b.left + left || x >= b.right - right ||
-                y < b.top + top || y >= b.bottom - bottom
+        fun report() {
+            if (ShelfDebugCapture.isRecording()) safe {
+                log(Event.R2_LIBRARY_READY, slot.readiness().ordinal.toLong(), if (visible) 1 else 0)
+            }
         }
+        private fun nativeInteraction(): Boolean {
+            if (api.loading.invoke(a) != false || api.selecting.invoke(a) != false ||
+                api.dragging.invoke(api.drag.invoke(a)) != false || api.floating.invoke(null, a) != null ||
+                api.attachedCategory.invoke(null, a) != null) return true
+            val insets = a.window.decorView.rootWindowInsets ?: return true
+            val container = slot.probe.original.container
+            return insets.isVisible(WindowInsets.Type.ime()) || api.searchAnimating.invoke(container) != false ||
+                api.colorAnimating.invoke(container) != false
+        }
+        private fun blocked() = dead || retired || !a.hasWindowFocus() || a.isDestroyed ||
+            !api.supportedMode() || api.inTransition.invoke(manager) != false || nativeInteraction()
         private fun hit(root: View, nested: Boolean = false): Boolean {
             if (!root.isShown || root.alpha <= 0f || root.screenVisibleRect()?.contains(x.toInt(),y.toInt()) != true) return false
             if (root is AppWidgetHostView || nested && (root.canScrollHorizontally(-1) || root.canScrollHorizontally(1))) return false
@@ -172,14 +244,14 @@ internal object Route2LibraryHook {
         }
         private fun candidate(): Direction? {
             if (busy || blocked()) return null
-            if (visible && !appState()) forget(true)
+            if (visible && !appState()) return null // Input classification never writes native page state.
             if (!visible && norm()) {
                 if (api.switching.invoke(ws) == true) return null
                 val cur = api.current.invoke(ws) as Int; val next = api.next.invoke(ws) as Int
                 if (!Route2EdgeInput.isSettledEntryPage(cur, next, api.count.invoke(ws) as Int, api.panels.invoke(ws) as Int, ws.layoutDirection == View.LAYOUT_DIRECTION_RTL) || (api.screenId.invoke(ws,cur) as Int) < 0 || !hit(ws)) return null
                 return Direction.Enter
             }
-            if (visible && appState() && slot.probe.read()?.let { it.sameOwner && !it.workTabs && it.currentPage==1 && !it.searching && !it.colorMode } == true && slot.grid()?.let(::hit) == true) return Direction.Exit
+            if (visible && appState() && slot.grid()?.let(::hit) == true) return Direction.Exit
             return null
         }
         private fun begin(c: Route2EdgeInput.Candidate): Route2EdgeInput.Gesture? {
@@ -195,16 +267,38 @@ internal object Route2LibraryHook {
                 log(Event.R2_LIBRARY_END,o.ordinal.toLong(),if (enter) 1 else 2)
                 when (o) {
                     Route2NativeDriver.Outcome.Committed -> if (enter) {
-                        visible = appState()
-                        if (visible && slot.probe.read()?.currentPage != 1) runCatching { slot.selectCategory() }
-                        a.window.decorView.postOnAnimation { if (!dead && visible && token == transaction) runCatching { log(Event.R2_LIBRARY_GRID,if (slot.shown()) 1 else 0) } }
+                        // Do not reselect after native completes: another owner may have switched tabs.
+                        visible = appState() && slot.ownsCategory()
+                        if (!visible) forget(false)
+                        if (ShelfDebugCapture.isRecording()) a.window.decorView.postOnAnimation {
+                            safe { if (!dead && token == transaction) log(Event.R2_LIBRARY_GRID, if (visible && slot.shown()) 1 else 0) }
+                        }
                     } else forget(true)
                     Route2NativeDriver.Outcome.Cancelled -> if (enter) forget(true)
                     Route2NativeDriver.Outcome.Uncertain -> { retired = true; forget(false) }
                 }
             }
-            val h = try { native.begin(c.direction, onCommitStarted = { if (enter && token == transaction && !dead) check(slot.selectCategory()) { "Native category did not activate" } }, onEnd = ::done) } catch (e: Exception) { busy=false; if (enter) forget(true); throw e }
-            if (h == null) { busy = false; if (enter) forget(true); log(Event.R2_LIBRARY_REFUSED); return null }
+            val h = try {
+                native.begin(c.direction, beforeCommit = {
+                    // Reentrancy is allowed at native callbacks, but not a stale commit.
+                    check(token == transaction && !dead && FeatureConfig.enabled && a.hasWindowFocus())
+                    check(if (enter) slot.selectCategory() else slot.ownsCategory()) { "Native category lease was lost" }
+                }, onEnd = ::done)
+            } catch (failure: Exception) {
+                busy = false
+                if (enter) forget(true)
+                throw failure
+            }
+            if (h == null) {
+                busy = false
+                if (enter) forget(true)
+                log(Event.R2_LIBRARY_REFUSED)
+                return null
+            }
+            if (dead || !FeatureConfig.enabled || token != transaction) {
+                h.abort()
+                return null
+            }
             handle = h
             if (enter && !runCatching { slot.previewCategory() }.getOrDefault(false)) {
                 h.abort()
@@ -214,7 +308,10 @@ internal object Route2LibraryHook {
             log(Event.R2_LIBRARY_BEGIN,if (enter) 1 else 2)
             return object : Route2EdgeInput.Gesture {
                 override fun preview(progress: Float) = h.preview(progress)
-                override fun finish(complete: Boolean, logicalVelocityXPxPerSecond: Float) { h.settle(complete) }
+                override fun finish(complete: Boolean, logicalVelocityXPxPerSecond: Float) {
+                    val stillEligible = complete && !dead && FeatureConfig.enabled && a.hasWindowFocus() && !nativeInteraction()
+                    h.settle(stillEligible)
+                }
                 override fun abort() { h.abort() }
             }
         }
@@ -223,7 +320,7 @@ internal object Route2LibraryHook {
                 MotionEvent.ACTION_DOWN -> {
                     x=e.rawX; y=e.rawY
                     tracker?.recycle(); tracker=null
-                    val reserved = systemStart(x,y)
+                    val reserved = systemStart(a,x,y)
                     val d = if (reserved) null else candidate()
                     if (d != null) { tracker=VelocityTracker.obtain().also { it.addMovement(e) } }
                     return router.onDown(e.getPointerId(0),x,y,d?.let { Route2EdgeInput.Candidate(it,ws.layoutDirection==View.LAYOUT_DIRECTION_RTL,ws.width.toFloat(),cfg.scaledTouchSlop.toFloat(),cfg.scaledMinimumFlingVelocity.toFloat().coerceAtLeast(400f * ws.resources.displayMetrics.density)) },reserved)
@@ -238,10 +335,35 @@ internal object Route2LibraryHook {
                 else -> return router.consuming
             }
         }
-        fun afterNativeEnd() { if (!dead && visible && !busy) a.window.decorView.post { if (!dead && !busy && visible && !appState()) forget(norm()) } }
+        fun afterNativeEnd() {
+            val endedDuring = transaction
+            if (!dead && visible && !busy) a.window.decorView.post {
+                safe {
+                    if (!dead && !busy && visible && transaction == endedDuring && !appState()) forget(false)
+                }
+            }
+        }
         private fun forget(restore: Boolean) { visible = false; runCatching { slot.releasePage(restore) } }
-        fun pause() { router.invalidate(); handle?.abort(); tracker?.recycle(); tracker=null }
-        fun dispose() { pause(); handle?.abandon(); handle=null; dead=true; busy=false; forget(runCatching { norm() }.getOrDefault(false)) }
+        fun pause() {
+            try {
+                router.invalidate()
+                handle?.abort()
+            } finally {
+                tracker?.recycle()
+                tracker = null
+            }
+        }
+        fun dispose() {
+            if (dead) return
+            dead = true // Invalidate before any OEM callback can reenter this window.
+            try { pause() } finally {
+                val remaining = handle
+                handle = null
+                busy = false
+                safe { remaining?.abandon() }
+                forget(false)
+            }
+        }
         companion object {
             fun bind(a: Activity, api: Api): Window? = runCatching {
                 Window(a,api,Route2CategorySlot.bind(a) ?: return null, Route2NativeDriver.bind(a) ?: return null)

@@ -24,6 +24,13 @@ class Route2ContainmentTest(unittest.TestCase):
         self.assertRegex(ui, r'if \(BuildConfig.ROUTE2_LIBRARY_BUILD\)\s*\{[^{}]*heroStatusView.text = "路线二已隔离"')
         self.assertIn('if (!BuildConfig.ROUTE2_LIBRARY_BUILD) setOnClickListener { showInteractionDebug() }', ui)
 
+    def test_experiment_does_not_reintroduce_startup_writes(self):
+        route = APP / 'lsp/route2'
+        self.assertFalse((route / 'Route2StandardModel.kt').exists())
+        for name in ('Route2LibraryHook.kt', 'Route2CategorySlot.kt'):
+            source = (route / name).read_text()
+            self.assertNotRegex(source, r'preBindAllApps|shouldBindAllAppsForTaskbar|warmHidden|\.requestLayout\(')
+
     def test_artifact_distinct_from_faulty_entry_build(self):
         gradle = (ROOT / 'app/build.gradle.kts').read_text()
         self.assertRegex(gradle, r'versionCode = when \{ route2LibraryBuild -> (?:18|19|[2-9][0-9]+)\b')

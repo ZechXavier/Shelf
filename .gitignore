@@ -1,5 +1,6 @@
 *.iml
 .gradle
+.kotlin/
 /local.properties
 /.idea
 .DS_Store
@@ -16,3 +17,6 @@ local-repo.init.gradle
 gradle-truststore.jks
 *.jks
 *.keystore
+
+# Local Python verification cache
+__pycache__/

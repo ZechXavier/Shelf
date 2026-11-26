@@ -33,6 +33,13 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
     private val controller = requireNotNull(api.controller.invoke(a))
     private val store = requireNotNull(api.store.invoke(container))
     private val config = requireNotNull(api.config.get(manager))
+    // Oplus 17.3.12 exposes no transactional rollback for a partially failing factory, and
+    // dispatchOnStart()/AnimatorPlaybackController.start() are separate host calls.
+    // Keep this unavailable until both guarantees exist in the native adapter contract.
+    private val playbackCreationGate = Route2PlaybackCreationGate(
+        factoryFailureRollbackVerified = false,
+        dispatchAndStartAtomic = false,
+    )
     private var tx: Tx? = null
     private var unusable = false
 
@@ -50,9 +57,9 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
      * controller's current value to destination.getVerticalProgress(launcher), for either direction.
      * Null before allocation means pass native input through. Failure AFTER allocation calls onEnd.
      */
-    fun begin(direction: Direction, onCommitStarted: () -> Unit = {}, onEnd: (Outcome) -> Unit): Handle? {
+    fun begin(direction: Direction, beforeCommit: () -> Unit = {}, onEnd: (Outcome) -> Unit): Handle? {
         check(Looper.myLooper() === Looper.getMainLooper())
-        if (unusable || tx != null) return null
+        if (unusable || tx != null || !playbackCreationGate.available) return null
         val entering = direction == Direction.Enter
         val source = if (entering) api.normal else api.allApps
         val dest = if (entering) api.allApps else api.normal
@@ -63,7 +70,7 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
             if (!stable(source) || !near(api.progress.invoke(controller) as Float, proof.source)) return null
             val duration = (api.duration.invoke(api.allApps, a, entering) as Int).toLong()
             if (duration !in 1L..5_000L) return null
-            Tx(source, dest, proof, duration, onCommitStarted, onEnd)
+            Tx(source, dest, proof, duration, beforeCommit, onEnd)
         }.getOrNull() ?: return null
         tx = t // reserve before the OEM factory (handlers may synchronously call back)
         return try {
@@ -76,13 +83,14 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
     }
 
     private inner class Tx(val source: Any, val dest: Any, val proof: Route2PlaybackProof,
-                           val duration: Long, val afterStart: () -> Unit, val notify: (Outcome) -> Unit) : Handle {
+                           val duration: Long, val beforeCommit: () -> Unit, val notify: (Outcome) -> Unit) : Handle {
         var playback: Any? = null
         var root: AnimatorSet? = null
         var phase = Phase.Preview
         var rootStarted = false
         var rootCancelled = false
         var rootEnded = false
+        val lease = Route2PlaybackLease()
         val workspace = api.workspace.invoke(a) as View
         val hotseat = api.hotseat.invoke(a) as View
         val baseline = listOf(workspace, hotseat, container).map(::VisualSample)
@@ -97,10 +105,14 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
             finish(if (success) Outcome.Committed else Outcome.Uncertain)
         }
         val listener = object : AnimatorListenerAdapter() {
-            override fun onAnimationStart(animation: Animator) { rootStarted = true }
+            override fun onAnimationStart(animation: Animator) {
+                rootStarted = true
+                lease.rootStarted()
+            }
             override fun onAnimationCancel(animation: Animator) { rootCancelled = true }
             override fun onAnimationEnd(animation: Animator) {
                 rootEnded = true
+                lease.playerEnded()
                 // Root listeners run before child end callbacks; verify after all OEM cleanup.
                 if (live() && phase != Phase.Closing) ui.post(verifyEnd)
             }
@@ -109,7 +121,9 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
         fun open() {
             val cfg = api.cfgClass.getConstructor().newInstance()
             api.cfgDuration.setLong(cfg, duration)
-            val p = requireNotNull(api.create.invoke(manager, dest, cfg))
+            val p = requireNotNull(playbackCreationGate.create {
+                requireNotNull(api.create.invoke(manager, dest, cfg))
+            })
             playback = p
             root = api.target.invoke(p) as AnimatorSet
             check(owned() && near(api.fraction.invoke(p) as Float, 0f) && api.state.invoke(manager) === source)
@@ -139,18 +153,45 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
             if (!commit) { abort(); return }
             try {
                 check(owned() && !rootStarted && !rootEnded && api.state.invoke(manager) === source)
-                // Dispatching target start publishes the destination as mState. Delay until the
-                // commit decision; a visual seek alone never authorizes a state.start/end pair.
+                // Run caller preparation before publishing the destination. It may trigger layout,
+                // listeners, or a lifecycle callback, in which case the still-owned preview can
+                // be safely reset to its source.
+                beforeCommit()
+                if (!live()) return
+                check(owned() && !rootCancelled && !rootEnded && api.state.invoke(manager) === source)
                 phase = Phase.Committing
+                check(lease.beginDispatch(owned()))
+                // Dispatch publishes StateManager.mState synchronously. From this point no
+                // interruption handler may reset this lease.
                 api.dispatchStart.invoke(playback)
-                check(owned() && rootStarted && !rootCancelled && !rootEnded && api.state.invoke(manager) === dest)
-                afterStart()
-                check(owned() && !rootCancelled && !rootEnded && api.state.invoke(manager) === dest)
+                val dispatchAction = lease.dispatchReturned(
+                    owned() && api.state.invoke(manager) === dest && root != null && playback != null,
+                )
+                if (dispatchAction != Route2PlaybackLease.Action.ContinueCommitByStartingSamePlayer) {
+                    finish(Outcome.Uncertain)
+                    return
+                }
+                check(owned() && api.state.invoke(manager) === dest)
                 ui.postDelayed(watchdog, 2_000L + (duration * ValueAnimator.getDurationScale()).toLong())
-                // Native .start() animates from currentFraction to 1. Its OnAnimationEndDispatcher
-                // delivers target/child end once; do NOT call dispatchOnEnd again or start root.
+                // Must start this exact player even if a reentrant pause was reported from a
+                // StateManager start listener, otherwise state=destination has no running player.
                 api.start.invoke(playback)
-            } catch (_: Exception) { fail() }
+                val startAction = if (rootEnded) {
+                    lease.committedEnd(stable(dest))
+                } else {
+                    lease.startReturned(owned(), rootStarted)
+                }
+                if (startAction != Route2PlaybackLease.Action.None) {
+                    finish(Outcome.Uncertain)
+                    return
+                }
+                if (rootEnded && live()) ui.post(verifyEnd)
+            } catch (_: Exception) {
+                if (phase == Phase.Committing) {
+                    lease.abandonWithoutRecovery()
+                    finish(Outcome.Uncertain)
+                } else fail()
+            }
         }
 
         override fun abort() {
@@ -160,9 +201,14 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
             // cancel or replace this playback. Activity pause often means Quickstep is taking
             // over for Home/overview. Resetting here recursively emits StateManager end/cancel
             // callbacks and can strand the system Home gesture in the Launcher.
-            if (!proof.mayResetOnInterruption(phase == Phase.Committing, rootStarted)) {
-                finish(Outcome.Uncertain)
-                return
+            val ownership = runCatching { owned() }.getOrDefault(false)
+            when (lease.interrupt(ownership)) {
+                Route2PlaybackLease.Action.ResetOwnedPreview -> Unit
+                Route2PlaybackLease.Action.None -> return // dispatch/start is on this stack; settle owns the handoff.
+                Route2PlaybackLease.Action.PreserveNativeOwner,
+                Route2PlaybackLease.Action.HostTookOver,
+                Route2PlaybackLease.Action.ContinueCommitByStartingSamePlayer -> { finish(Outcome.Uncertain); return }
+                else -> { finish(Outcome.Uncertain); return }
             }
             val beforeStart = true
             phase = Phase.Closing
@@ -183,18 +229,19 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
         fun fail() {
             if (!live()) return
             if (phase == Phase.Closing) { finish(Outcome.Uncertain); return }
-            // A partially-dispatched/started target cannot be rolled back by Shelf. Let the
-            // native StateManager or Quickstep owner finish/re-target its own playback.
-            if (!proof.mayResetOnInterruption(phase == Phase.Committing, rootStarted)) {
-                finish(Outcome.Uncertain)
-                return
+            val ownership = runCatching { owned() }.getOrDefault(false)
+            when (lease.interrupt(ownership)) {
+                Route2PlaybackLease.Action.ResetOwnedPreview -> Unit
+                Route2PlaybackLease.Action.None -> return // reentrant while dispatch/start is active
+                Route2PlaybackLease.Action.PreserveNativeOwner,
+                Route2PlaybackLease.Action.HostTookOver,
+                Route2PlaybackLease.Action.ContinueCommitByStartingSamePlayer -> { finish(Outcome.Uncertain); return }
             }
-            // Factory can fail part-way; if it did not return a verifiable identity, never touch
-            // manager.getTarget()/the latest animator. Disable this driver for the window instead.
+            if (phase != Phase.Preview) { finish(Outcome.Uncertain); return }
             phase = Phase.Closing
             runCatching {
                 if (owned() && !rootEnded) {
-                    if (!rootStarted && !rootCancelled && api.state.invoke(manager) === source) api.seek.invoke(playback, 0f)
+                    api.seek.invoke(playback, 0f)
                     if (owned() && !rootEnded) api.reset.invoke(config)
                 }
             }
@@ -203,7 +250,20 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
 
         override fun abandon() {
             check(Looper.myLooper() === Looper.getMainLooper())
-            if (live()) finish(Outcome.Uncertain)
+            if (!live()) return
+            val ownership = runCatching { owned() }.getOrDefault(false)
+            if (!ownership) {
+                lease.interrupt(false)
+                finish(Outcome.Uncertain)
+                return
+            }
+            when (lease.stage) {
+                Route2PlaybackLease.Stage.Preview -> abort() // exact source preview has a verified reset path
+                Route2PlaybackLease.Stage.Dispatching,
+                Route2PlaybackLease.Stage.Starting -> lease.interrupt(true) // let the active stack finish handoff
+                Route2PlaybackLease.Stage.Playing -> finish(Outcome.Uncertain) // host retains playback
+                Route2PlaybackLease.Stage.Done -> finish(Outcome.Uncertain)
+            }
         }
 
         private fun agreesWithDestinationVisibility(): Boolean =

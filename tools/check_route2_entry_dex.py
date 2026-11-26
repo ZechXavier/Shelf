@@ -43,17 +43,20 @@ def declarations(data):
 def verify(apk):
     assert hashlib.sha256(apk.read_bytes()).hexdigest()=='af89139f18857f5c9e130cd492f08dc1a3e26b131aec74490432b2c590ac972e', 'This contract is for the inspected 17.3.12 artifact only'
     with ZipFile(apk) as z: allclasses=dict(x for n in z.namelist() if n.endswith('.dex') for x in declarations(z.read(n)))
-    names={'A':'com/android/launcher/Launcher','B':'com/android/launcher3/Launcher','S':'com/android/launcher3/LauncherState','M':'com/android/launcher3/statemanager/StateManager','C':'com/android/launcher3/allapps/OplusLauncherAllAppsContainerView','R':'com/android/launcher3/anim/AnimatorPlaybackController','W':'com/android/launcher3/OplusWorkspace','T':'com/android/launcher3/allapps/AllAppsTransitionController','L':'com/android/launcher3/model/OplusStandardLoaderResults','F':'com/android/common/config/FeatureOption','Z':'s2/l','Q':'com/android/launcher3/allapps/categoryfolder/CategoryMoveHelper','G':'com/android/launcher3/statemanager/StateManager$AnimationState','H':'com/android/launcher3/states/StateAnimationConfig','K':'com/android/launcher/mode/LauncherModeManager','V':'com/android/launcher3/AbstractFloatingView'}
+    names={'A':'com/android/launcher/Launcher','B':'com/android/launcher3/Launcher','S':'com/android/launcher3/LauncherState','M':'com/android/launcher3/statemanager/StateManager','C':'com/android/launcher3/allapps/OplusLauncherAllAppsContainerView','R':'com/android/launcher3/anim/AnimatorPlaybackController','W':'com/android/launcher3/OplusWorkspace','T':'com/android/launcher3/allapps/AllAppsTransitionController','G':'com/android/launcher3/statemanager/StateManager$AnimationState','H':'com/android/launcher3/states/StateAnimationConfig','K':'com/android/launcher/mode/LauncherModeManager','V':'com/android/launcher3/AbstractFloatingView','D':'com/android/launcher3/allapps/BaseAllAppsContainerView$AdapterHolder','P':'com/android/launcher3/allapps/BaseAllAppsAdapter$CategoryAdapterItem','I':'com/android/launcher3/model/data/AppInfo','O':'com/android/launcher3/allapps/OplusAllAppsStore','Y':'com/android/launcher3/util/ComponentKey'}
     required={
         'A':'dispatchTouchEvent(Landroid/view/MotionEvent;) onResume() getStateManager() getWorkspace() getAppsView() getAllAppsController() isWorkspaceLoading() isAllAppsViewInSelectState() getDragController()',
         'S':'getVerticalProgress(Lcom/android/launcher3/Launcher;) getTransitionDuration(Landroid/content/Context;Z)',
         'M':'createAnimationToNewWorkspace(Lcom/android/launcher3/statemanager/BaseState;Lcom/android/launcher3/states/StateAnimationConfig;) isInStableState(Lcom/android/launcher3/statemanager/BaseState;) isInTransition() getState() :mConfig',
-        'C':'getAppsForCategory() getCategoryRecyclerView() getAppsStore() showTabs() needShowCategoryTab() hasEnterSearchMode() hasEnterColorMode() switchToTab(I) getCurrentPage() updateCategoryTabVisibility(ZZ)',
+        'C':'getAppsForCategory() getCategoryRecyclerView() getAppsStore() showTabs() needShowCategoryTab() hasEnterSearchMode() hasEnterColorMode() switchToTab(I) getCurrentPage() updateCategoryTabVisibility(ZZ) :mAH searchBackgroundAnimationsRunning() isEnterColorModeAnimationRunning()',
         'W':'getCurrentPage() getNextPage() getPanelCount() getPageCount() getScreenIdForPageIndex(I) isSwitchingState()',
         'R':'getTarget() setPlayFraction(F) getProgressFraction() start() dispatchOnStart()',
         'T':':mAppsView getProgress()', 'G':':currentAnimation :playbackController :targetState :multiAnimatorSet :mDisallowReset reset()', 'H':':duration',
-        'L':'preBindAllApps() shouldBindAllAppsForTaskbar() :mApp :mBgAllAppsList','F':'isNeedShowDrawerCategory()',
-        'K':'getInstance() isStandardMode() isInDrawerMode()','Q':'loadCategoryMapFromDatabase(Landroid/content/Context;Z)','Z':'q(Landroid/content/Context;) z(Ljava/util/ArrayList;)','V':'getTopOpenView(Lcom/android/launcher3/views/ActivityContext;)'}
+        'D':':mRecyclerView :adapter getAppsListInHolder()', 'P':':viewType :itemInfoList',
+        'I':':componentName :user :intent :mLimitedStart isNonInstalledApp()',
+        'O':'getApp(Lcom/android/launcher3/util/ComponentKey;)',
+        'Y':'<init>(Landroid/content/ComponentName;Landroid/os/UserHandle;)',
+        'K':'getInstance() isStandardMode() isInDrawerMode()','V':'getTopOpenView(Lcom/android/launcher3/views/ActivityContext;) getAnyCategory(Lcom/android/launcher3/views/ActivityContext;)'}
     bad=[]; n=0
     for key, signatures in required.items():
         for sig in signatures.split():

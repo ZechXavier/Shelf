@@ -42,18 +42,38 @@ internal object Route2StoredCandidate {
         private fun matches(item: Any?, c: ComponentName, u: UserHandle): Boolean = cls.isInstance(item) &&
             component.get(item) == c && user.get(item) == u && (intent.get(item) as? Intent)?.component == c &&
             nonInstalled.invoke(item) == false && limited.getBoolean(item).not()
-        fun read(rows: List<*>, store: Any): Result = inspect(rows, { row ->
-            require(rowType.isInstance(row))
-            when (kind.getInt(row)) {
-                2048, 512 -> emptyList<Any?>() // OEM empty/header/footer decoration.
-                else -> (children.get(row) as? List<*>) ?: emptyList<Any?>()
+        internal data class Evidence(val row: Any, val item: Any, val component: ComponentName, val user: UserHandle)
+        internal data class Scan(val result: Result, val evidence: Evidence?)
+
+        internal fun scan(rows: List<*>, store: Any): Scan {
+            var found: Evidence? = null
+            var currentRow: Any? = null
+            val result = inspect(rows, { row ->
+                require(rowType.isInstance(row))
+                currentRow = row
+                when (kind.getInt(row)) {
+                    2048, 512 -> emptyList<Any?>()
+                    else -> requireNotNull(children.get(row) as? List<*>)
+                }
+            }) { item ->
+                if (!cls.isInstance(item)) return@inspect false
+                val c = component.get(item) as? ComponentName ?: return@inspect false
+                val u = user.get(item) as? UserHandle ?: return@inspect false
+                if (c.packageName.isBlank() || c.className.isBlank() || !matches(item, c, u) ||
+                    !matches(lookup.invoke(store, createKey.newInstance(c, u)), c, u)) return@inspect false
+                found = Evidence(requireNotNull(currentRow), requireNotNull(item), c, u)
+                true
             }
-        }) { item ->
-            if (!cls.isInstance(item)) return@inspect false
-            val c = component.get(item) as? ComponentName ?: return@inspect false
-            val u = user.get(item) as? UserHandle ?: return@inspect false
-            c.packageName.isNotBlank() && c.className.isNotBlank() && matches(item,c,u) &&
-                matches(lookup.invoke(store,createKey.newInstance(c,u)),c,u)
+            return Scan(result, found)
         }
+
+        /** Bounded revalidation of the selected item, with one store lookup, never a new search. */
+        internal fun valid(evidence: Evidence, rows: List<*>, store: Any): Boolean = try {
+            rows.size <= 64 && rows.any { it === evidence.row } &&
+                (children.get(evidence.row) as? List<*>)?.let { list ->
+                    list.size <= 64 && list.any { it === evidence.item }
+                } == true && matches(evidence.item, evidence.component, evidence.user) &&
+                matches(lookup.invoke(store, createKey.newInstance(evidence.component, evidence.user)), evidence.component, evidence.user)
+        } catch (_: Exception) { false } catch (_: LinkageError) { false }
     }
 }
