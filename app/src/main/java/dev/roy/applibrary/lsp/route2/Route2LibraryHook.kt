@@ -53,16 +53,6 @@ internal object Route2LibraryHook {
             } else { retryAt.remove(a); windows[a] = s }
             return s
         }
-        Route2StandardModel.install(loader,PREFIX)
-        hook(launcher.getDeclaredMethod("onResume")) { c ->
-            val r = c.proceed()
-            val a = c.thisObject as? Activity
-            if (a != null) {
-                FeatureConfig.bindHostContext(a)
-                if (FeatureConfig.enabled) a.window.decorView.post { runCatching { get(a)?.warm() } }
-            }
-            r
-        }
         hook(launcher.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)) { c ->
             val a = c.thisObject as? Activity ?: return@hook c.proceed()
             val e = c.getArg(0) as? MotionEvent ?: return@hook c.proceed()
@@ -153,7 +143,6 @@ internal object Route2LibraryHook {
         private fun norm() = api.state.invoke(manager) === api.normal
         private fun appState() = api.state.invoke(manager) === api.apps
         fun report() { runCatching { log(Event.R2_LIBRARY_READY,slot.readiness().ordinal.toLong(), if (visible) 1 else 0) } }
-        fun warm() { if (!dead && !retired && FeatureConfig.enabled && !busy && norm() && api.inTransition.invoke(manager) == false && api.supportedMode()) slot.warmHidden() }
         private fun blocked() = dead || retired || !a.hasWindowFocus() || a.isDestroyed || !api.supportedMode() || api.inTransition.invoke(manager) != false || api.loading.invoke(a) == true || api.selecting.invoke(a) == true || api.dragging.invoke(api.drag.invoke(a)) == true || api.floating.invoke(null,a) != null
         private fun systemStart(x: Float, y: Float): Boolean {
             val decor = a.window.decorView
@@ -196,7 +185,7 @@ internal object Route2LibraryHook {
         private fun begin(c: Route2EdgeInput.Candidate): Route2EdgeInput.Gesture? {
             if (candidate() != c.direction) return null
             val enter = c.direction == Direction.Enter
-            if (enter && !slot.capturePage()) { report(); warm(); return null }
+            if (enter && !slot.capturePage()) { report(); return null }
             transaction = ShelfDebugCapture.nextIdentity()
             busy = true
             val token = transaction
@@ -236,7 +225,7 @@ internal object Route2LibraryHook {
                     tracker?.recycle(); tracker=null
                     val reserved = systemStart(x,y)
                     val d = if (reserved) null else candidate()
-                    if (d != null) { tracker=VelocityTracker.obtain().also { it.addMovement(e) }; if (d==Direction.Enter) warm() }
+                    if (d != null) { tracker=VelocityTracker.obtain().also { it.addMovement(e) } }
                     return router.onDown(e.getPointerId(0),x,y,d?.let { Route2EdgeInput.Candidate(it,ws.layoutDirection==View.LAYOUT_DIRECTION_RTL,ws.width.toFloat(),cfg.scaledTouchSlop.toFloat(),cfg.scaledMinimumFlingVelocity.toFloat().coerceAtLeast(400f * ws.resources.displayMetrics.density)) },reserved)
                 }
                 MotionEvent.ACTION_MOVE -> { tracker?.addMovement(e); return if (e.pointerCount==1) router.onMove(e.getPointerId(0),e.rawX,e.rawY,cancelOriginal) else router.onPointerChange() }
@@ -251,7 +240,7 @@ internal object Route2LibraryHook {
         }
         fun afterNativeEnd() { if (!dead && visible && !busy) a.window.decorView.post { if (!dead && !busy && visible && !appState()) forget(norm()) } }
         private fun forget(restore: Boolean) { visible = false; runCatching { slot.releasePage(restore) } }
-        fun pause() { router.invalidate(); handle?.abort(); slot.finishWarm(); tracker?.recycle(); tracker=null }
+        fun pause() { router.invalidate(); handle?.abort(); tracker?.recycle(); tracker=null }
         fun dispose() { pause(); handle?.abandon(); handle=null; dead=true; busy=false; forget(runCatching { norm() }.getOrDefault(false)) }
         companion object {
             fun bind(a: Activity, api: Api): Window? = runCatching {
