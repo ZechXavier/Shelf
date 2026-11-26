@@ -3,7 +3,7 @@ package dev.roy.applibrary.lsp
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-// Horizontal gestures for the last-page category entry.
+// Horizontal gestures and return rules for the last-page category entry.
 internal object LauncherCategoryPageRules {
     enum class Direction { Enter, Exit }
 
@@ -17,29 +17,21 @@ internal object LauncherCategoryPageRules {
     fun retainAppReturn(panelActive: Boolean, enteredFromEdge: Boolean, launchedFromPanel: Boolean, transitioning: Boolean): Boolean =
         panelActive && enteredFromEdge && launchedFromPanel && !transitioning
 
-    // ---- Folder return window (v1.0.3) ----
-    // How long after opening an app from a folder the return animation still
-    // targets the (kept-open) folder. Within the window the folder is kept
-    // open for the return; after it the return targets the folder icon on
-    // the category page instead of the stale in-folder position (the folder
-    // is closed by then, so the in-folder icon has no valid screen position
-    // — the app icon flies to a stale spot and sticks there).
+    // ---- Folder return window (v1.1.0 configurable threshold) ----
     const val FOLDER_RETURN_THRESHOLD_MS = 5_000L
 
-    fun shouldReturnToFolder(elapsedMs: Long, thresholdMs: Long = FOLDER_RETURN_THRESHOLD_MS): Boolean =
-        elapsedMs <= thresholdMs.coerceAtLeast(0L)
+    fun shouldReturnToFolder(
+        elapsedMs: Long,
+        thresholdMs: Long = FeatureConfig.folderReturnThresholdMs,
+    ): Boolean = elapsedMs <= thresholdMs.coerceAtLeast(0L)
 
-    // Folder retention on app return. Deliberately does NOT take the
-    // `transitioning` term of retainAppReturn: closeQuitAllApp is called
-    // while the exit settle is running (direction != null), so reusing
-    // retainsAppReturn here would never retain the folder on return.
     fun retainFolderForReturn(
         panelActive: Boolean,
         enteredFromEdge: Boolean,
         launchedFromPanel: Boolean,
         sameFolder: Boolean,
         elapsedMs: Long,
-        thresholdMs: Long = FOLDER_RETURN_THRESHOLD_MS,
+        thresholdMs: Long = FeatureConfig.folderReturnThresholdMs,
     ): Boolean =
         panelActive && enteredFromEdge && launchedFromPanel && sameFolder &&
             shouldReturnToFolder(elapsedMs, thresholdMs)
@@ -148,10 +140,6 @@ internal object LauncherCategoryPageRules {
 
     fun settleDuration(nativeDuration: Int): Long = nativeDuration.coerceIn(120, 600).toLong()
 
-    // ---- Pull-down-to-search (v1.0.3) ----
-    // Trigger distance for a deliberate pull-down at the top of the category
-    // list, in dp. Deliberately larger than a scroll bounce so normal
-    // scrolling never opens search by accident.
     const val PULL_TO_SEARCH_DP = 96
 
     fun pullToSearchThresholdPx(density: Float): Int {

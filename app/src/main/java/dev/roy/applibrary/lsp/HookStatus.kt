@@ -5,41 +5,59 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Pure mapping from the hook-side install report (STATUS_* keys) to the
- * settings-page status line and dot color. Extracted from SettingsActivity
- * in v1.0.2 so the mapping is unit-testable without Android.
+ * Maps hook-side install & live Binder heartbeat reports to UI status labels.
  */
 object HookStatus {
-    enum class Dot { GREEN, RED, GREY }
+    enum class Dot { GREEN, RED, AMBER, GREY }
 
-    fun text(status: String?, detail: String, timeMillis: Long): String {
-        if (status == null) return "桌面端状态：尚未上报（桌面进程未启动，或改动开关后未重启作用域）"
+    fun text(
+        status: String?,
+        detail: String,
+        timeMillis: Long,
+        alive: Boolean = false,
+        pid: Int = -1,
+        pendingRestart: Boolean = false,
+    ): String {
+        if (pendingRestart && alive) {
+            val pidText = if (pid > 0) " · PID $pid" else ""
+            return "桌面端状态：配置已变更，请点击右上角重启桌面作用域$pidText"
+        }
+        if (status == null && !alive) {
+            return "桌面端状态：等待桌面进程连接（若已开启请点击右上角重启作用域）"
+        }
         val timeText = if (timeMillis > 0L) {
-            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(timeMillis))
+            SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(timeMillis))
         } else ""
-        val suffix = if (timeText.isNotEmpty()) "（$timeText）" else ""
+        val pidSuffix = if (alive && pid > 0) " · PID $pid" else ""
+        val timeSuffix = if (timeText.isNotEmpty()) " ($timeText)" else ""
         return when (status) {
-            FeatureConfig.STATUS_INSTALLED -> "桌面端状态：已安装$suffix"
-            FeatureConfig.STATUS_DISABLED -> "桌面端状态：开关未开启"
-            FeatureConfig.STATUS_UNAVAILABLE -> "桌面端状态：安装失败：$detail$suffix"
-            FeatureConfig.STATUS_PREFS_UNAVAILABLE -> "桌面端状态：配置读取失败：$detail$suffix"
-            else -> "桌面端状态：尚未上报（桌面进程未启动，或改动开关后未重启作用域）"
+            FeatureConfig.STATUS_INSTALLED -> "桌面端状态：已激活并运行中$pidSuffix$timeSuffix"
+            FeatureConfig.STATUS_DISABLED -> "桌面端状态：模块开关已关闭$pidSuffix"
+            FeatureConfig.STATUS_UNAVAILABLE -> "桌面端状态：Hook 异常 ($detail)$timeSuffix"
+            FeatureConfig.STATUS_PREFS_UNAVAILABLE -> "桌面端状态：远程配置读取失败 ($detail)$timeSuffix"
+            else -> "桌面端状态：等待桌面进程上报$timeSuffix"
         }
     }
 
-    fun dot(status: String?): Dot = when (status) {
-        FeatureConfig.STATUS_INSTALLED -> Dot.GREEN
-        FeatureConfig.STATUS_UNAVAILABLE,
-        FeatureConfig.STATUS_PREFS_UNAVAILABLE -> Dot.RED
-        else -> Dot.GREY
+    fun dot(status: String?, alive: Boolean = false, pendingRestart: Boolean = false): Dot {
+        if (pendingRestart) return Dot.AMBER
+        return when (status) {
+            FeatureConfig.STATUS_INSTALLED -> if (alive) Dot.GREEN else Dot.AMBER
+            FeatureConfig.STATUS_UNAVAILABLE,
+            FeatureConfig.STATUS_PREFS_UNAVAILABLE -> Dot.RED
+            FeatureConfig.STATUS_DISABLED -> Dot.GREY
+            else -> Dot.GREY
+        }
     }
 
-    /** Short status word for the hero card (v1.0.2 branding). */
-    fun shortText(status: String?): String = when (status) {
-        FeatureConfig.STATUS_INSTALLED -> "已安装"
-        FeatureConfig.STATUS_DISABLED -> "开关未开启"
-        FeatureConfig.STATUS_UNAVAILABLE -> "安装失败"
-        FeatureConfig.STATUS_PREFS_UNAVAILABLE -> "配置读取失败"
-        else -> "尚未上报"
+    fun shortText(status: String?, alive: Boolean = false, pendingRestart: Boolean = false): String {
+        if (pendingRestart) return "待重启生效"
+        return when (status) {
+            FeatureConfig.STATUS_INSTALLED -> if (alive) "模块已激活" else "已就绪"
+            FeatureConfig.STATUS_DISABLED -> "模块未启用"
+            FeatureConfig.STATUS_UNAVAILABLE -> "环境不兼容"
+            FeatureConfig.STATUS_PREFS_UNAVAILABLE -> "配置未同步"
+            else -> "等待作用域"
+        }
     }
 }

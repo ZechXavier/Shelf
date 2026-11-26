@@ -1,13 +1,23 @@
 package dev.roy.applibrary.lsp
 
-/** Retain native defaults; repeated setThreadNum calls would recreate DexKit's scheduler. */
-internal class DexThreadPolicy {
-    private var configured: Int? = null
-    fun configure(requested: Int?, setThreads: (Int) -> Unit) {
-        if (requested == null) return
-        require(requested > 0)
-        if (requested == configured) return
-        setThreads(requested)
-        configured = requested
+import android.os.StrictMode
+
+internal object DexThreadPolicy {
+    fun <T> allowDiskReads(block: () -> T): T {
+        val old = StrictMode.allowThreadDiskReads()
+        try {
+            return block()
+        } finally {
+            StrictMode.setThreadPolicy(old)
+        }
+    }
+
+    fun <T> allowDiskWrites(block: () -> T): T {
+        val old = StrictMode.allowThreadDiskWrites()
+        try {
+            return block()
+        } finally {
+            StrictMode.setThreadPolicy(old)
+        }
     }
 }

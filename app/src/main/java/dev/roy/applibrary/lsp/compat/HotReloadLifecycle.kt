@@ -1,17 +1,20 @@
 package dev.roy.applibrary.lsp.compat
 
-/**
- * Hot-reload shim: the standalone module has no hot reload. register() is a
- * no-op and isRetiring is always false; apply switch/code changes by
- * restarting the launcher scope in LSPosed (see BUILD_NOTES.md).
- */
+import java.util.concurrent.ConcurrentHashMap
+
 internal object HotReloadLifecycle {
+    private data class Entry(val canReload: () -> Boolean, val detach: () -> Unit)
+    private val entries = ConcurrentHashMap<String, Entry>()
+
     @Volatile
     var isRetiring: Boolean = false
+        private set
 
     fun register(key: String, canReload: () -> Boolean, detach: () -> Unit) {
-        // No-op by design.
+        entries[key] = Entry(canReload, detach)
     }
 
-    fun <T> withInfrastructureHook(fallback: () -> T, block: () -> T): T = block()
+    fun unregister(key: String) {
+        entries.remove(key)
+    }
 }

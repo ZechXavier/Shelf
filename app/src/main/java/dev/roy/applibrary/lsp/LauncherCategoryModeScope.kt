@@ -1,6 +1,5 @@
 package dev.roy.applibrary.lsp
 
-// Temporary drawer context for calls from the standalone category page.
 internal class LauncherCategoryModeScope {
     private val drawerCall = ThreadLocal<Boolean>()
     val active: Boolean get() = drawerCall.get() == true

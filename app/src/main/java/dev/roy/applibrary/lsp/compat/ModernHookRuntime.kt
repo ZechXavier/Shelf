@@ -5,7 +5,6 @@ import android.util.Log
 import io.github.libxposed.api.XposedModule
 import java.util.concurrent.ConcurrentHashMap
 
-/** Process-local access to the API 102 module instance (shim, from ONEXTBox). */
 internal object ModernHookRuntime {
     private val remotePreferences = ConcurrentHashMap<String, SharedPreferences>()
 

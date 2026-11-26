@@ -1,36 +1,14 @@
 package dev.roy.applibrary.lsp
 
 import org.luckypray.dexkit.DexKitBridge
+import java.io.Closeable
 
-internal object ApkDexSession {
-    private class Session(val path: String) {
-        val started = android.os.SystemClock.elapsedRealtime()
-        var bridge: DexKitBridge? = null
-        private val threading = DexThreadPolicy()
-        val fingerprint by lazy { DexDescriptorStore.fingerprint(java.io.File(path)) }
-        fun open(threadCount: Int?): DexKitBridge {
-            val loaded = bridge ?: run {
-                System.loadLibrary("dexkit")
-                DexKitBridge.create(path).also { bridge = it }
-            }
-            threading.configure(threadCount, loaded::setThreadNum)
-            return loaded
-        }
+internal class ApkDexSession(sourceDir: String) : Closeable {
+    val bridge: DexKitBridge = requireNotNull(DexKitBridge.create(sourceDir)) {
+        "Failed to open DexKitBridge for $sourceDir"
     }
-    private val current = ThreadLocal<Session?>()
 
-    fun fingerprint(path: String): String = current.get()?.takeIf { it.path == path }?.fingerprint
-        ?: DexDescriptorStore.fingerprint(java.io.File(path))
-
-    fun <T> withSession(apkPath: String, threadCount: Int? = null, action: (() -> DexKitBridge) -> T): T {
-        val previous = current.get()
-        if (previous?.path == apkPath) return action { previous.open(threadCount) }
-        val session = Session(apkPath)
-        current.set(session)
-        return try { action { session.open(threadCount) } } finally {
-            try { session.bridge?.close() } finally {
-                if (previous == null) current.remove() else current.set(previous)
-            }
-        }
+    override fun close() {
+        bridge.close()
     }
 }

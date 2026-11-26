@@ -1,239 +1,117 @@
 package dev.roy.applibrary
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsetsController
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import dev.roy.applibrary.lsp.FeatureConfig
 import dev.roy.applibrary.lsp.HookStatus
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
+import java.io.File
+import java.util.concurrent.Executors
 
 /**
- * Minimal settings page: one switch + explanation. No Compose, no COUI.
+ * Shelf Manager UI — Redesigned to strictly follow LuckyTool Reborn / KernelSU / Shark design specs:
  *
- * v1.0.2 root-cause fix: libxposed API 102 RemotePreferences live in the
- * framework daemon's database, NOT in the module app's local shared_prefs
- * XML file (that file is only a cache). v1.0.0/v1.0.1 only wrote the local
- * file, so the hook side (XposedModule.getRemotePreferences) always read
- * "off" and the hook-side status report never reached this page either —
- * both symptoms, one cause. This page now pushes every switch change to
- * the daemon through XposedService.getRemotePreferences("lsp_features")
- * (same group/key/READY/revision handshake as upstream ONEXTBox's
- * ModernXposedPreferenceSync), and reads the hook status + framework-side
- * switch value back from the daemon.
- *
- * v1.0.3: LuckyTool Reborn-style visuals, system light/dark aware (values /
- * values-night, OLED pure black #000000 in dark mode, #F2F2F7 page + white
- * cards in light mode, ~24dp card corners, blue accent). Visual layer only:
- * all copy, switch behaviour, sync and status logic are unchanged from
- * v1.0.2. The hero card keeps the two status lines ("桌面端状态" /
- * "框架侧开关") and the version chip; the small status dot is now the big
- * check circle on the right of the hero card (ring + check coloured by
- * hook status: blue = installed, red = error, grey = not reported yet).
- * Manifest sets android:forceDarkAllowed="false" so the system never
- * force-darks these explicit colours; the activity has no configChanges,
- * so it is recreated on a light/dark switch and re-resolves the night
- * resources.
- *
- * v1.0.2: branded "Shelf" (app label Shelf, adaptive icon, hero status card
- * + Shark-style info rows, #0E0E0E / #1C1C1E palette, 20dp cards). The sync
- * and status logic from v1.0.1 is unchanged, only the presentation.
- *
- * v1.0.1: KernelSU Manager-style dark card UI (hardcoded colors, no
- * night-mode dependency, no CardView/Material dependency). Layout only;
- * all copy and behaviour are unchanged from v1.0.0.
+ * 1. Top Toolbar:
+ *    - Right-aligned Power icon (`ic_power`, restart `com.android.launcher` scope via root/su)
+ *      and Info icon (`ic_info_circle`, module & license dialog).
+ *    - Large bold header title "Shelf" below the action bar row.
+ * 2. Hero Status Card (24dp corner radius, clipped container):
+ *    - Tonal background fill (`#D8DCE3` in Light, `#1B2230` in Dark, `#111824` in OLED Black when active).
+ *    - Left column: Large bold status title ("模块已激活"), followed by Version, Root/Framework source,
+ *      and live desktop process status (PID & Binder heartbeat via `ShelfStatusProvider`).
+ *    - Bottom-right watermark: Oversized (104dp) thick-stroke Circle + Checkmark partially clipped by
+ *      the card's bottom-right rounded corner, matching LuckyTool Reborn's signature hero card.
+ * 3. Device & Environment Card (LuckyTool Reborn style):
+ *    - Borderless rows with 24dp outline icon on the left + bold title + secondary subtitle:
+ *      型号 (Device Model & Market Name), 系统 (Android SDK & ColorOS version), 版本 (Build ID / Display),
+ *      plus expandable "更多设备与模块信息" revealing 模块包名, 作用域, 架构.
+ * 4. Feature & Folder Return Threshold Card:
+ *    - Master toggle switch ("启用仿 iOS 资源库").
+ *    - Configurable Subfolder Return Time Threshold slider ("子文件夹回退时间阈值", 0s – 15s, default 5s):
+ *      within threshold returns to open subfolder; beyond threshold closes subfolder and animates back
+ *      to the outer category folder card.
+ * 5. Theme & Appearance Card:
+ *    - In-app Theme Mode selector (跟随系统 / 浅色模式 / 深色模式) + dedicated "深色模式 OLED 纯黑" toggle.
  */
 class SettingsActivity : Activity() {
-    private lateinit var prefs: SharedPreferences
-    private lateinit var statusView: TextView
-    private lateinit var heroStatusView: TextView
-    private lateinit var hookStatusView: TextView
-    private lateinit var statusCircle: TextView
-    private lateinit var frameworkSwitchView: TextView
-    private lateinit var toggle: Switch
 
-    /** Bound framework service; null until XposedServiceHelper delivers it. */
+    private data class Palette(
+        val isDark: Boolean,
+        val isOled: Boolean,
+        val pageBg: Int,
+        val cardBg: Int,
+        val heroActiveBg: Int,
+        val heroPendingBg: Int,
+        val heroInactiveBg: Int,
+        val heroWatermarkStroke: Int,
+        val textPrimary: Int,
+        val textSecondary: Int,
+        val divider: Int,
+        val accent: Int,
+        val danger: Int,
+        val warning: Int,
+        val pillBg: Int,
+    )
+
+    private lateinit var prefs: SharedPreferences
+    private lateinit var palette: Palette
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val rootExecutor = Executors.newSingleThreadExecutor()
+
+    // Views that update dynamically on status refresh
+    private lateinit var heroCardContainer: FrameLayout
+    private lateinit var heroStatusView: TextView
+    private lateinit var heroVersionView: TextView
+    private lateinit var heroRootFrameworkView: TextView
+    private lateinit var heroDesktopStatusView: TextView
+    private lateinit var heroWatermarkView: HeroCheckWatermarkView
+    private lateinit var toggle: Switch
+    private lateinit var saveHintView: TextView
+    private lateinit var thresholdValueText: TextView
+    private lateinit var thresholdSeekBar: SeekBar
+
     @Volatile
     private var xposedService: XposedService? = null
-
-    /** True while refreshStatus() sets the toggle programmatically. */
     private var syncingToggle = false
-
-    /** True when the last push to the daemon failed (shown in the status area). */
     private var syncFailed = false
+    private var cachedRootSource: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences(FeatureConfig.GROUP, MODE_PRIVATE)
-        window.decorView.setBackgroundColor(resColor(R.color.shelf_page_bg))
+        palette = resolvePalette()
+        applyWindowSystemBars(palette)
+        buildContentView()
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(16))
-        }
-
-        // 1. Page title (outside any card, LuckyTool-style): Shelf + subtitle.
-        root.addView(text(getString(R.string.app_name), 28f, bold = true))
-        root.addView(text(getString(R.string.settings_subtitle), 13f, textColor = resColor(R.color.shelf_text_secondary)).apply {
-            val lp = layoutParams as LinearLayout.LayoutParams
-            lp.topMargin = dp(2)
-            lp.bottomMargin = dp(16)
-            layoutParams = lp
-        })
-
-        // 2. Hero status card: big status word + version chip on the left,
-        // hook detail + framework-side switch below, big check circle right.
-        val heroLeft = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val heroTitleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        heroStatusView = text("", 24f, bold = true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val versionChip = TextView(this).apply {
-            text = "v" + BuildConfig.VERSION_NAME
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(resColor(R.color.shelf_accent))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(12)
-                setStroke(dp(1), resColor(R.color.shelf_accent))
-            }
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-        }
-        heroTitleRow.addView(heroStatusView)
-        heroTitleRow.addView(versionChip)
-        hookStatusView = text("", 13f, textColor = resColor(R.color.shelf_text_secondary))
-        frameworkSwitchView = text("", 13f, textColor = resColor(R.color.shelf_text_secondary))
-        heroLeft.addView(heroTitleRow)
-        heroLeft.addView(hookStatusView)
-        heroLeft.addView(frameworkSwitchView)
-        statusCircle = TextView(this).apply {
-            text = "\u2713"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64)).apply {
-                marginStart = dp(12)
-            }
-            background = ringDrawable(resColor(R.color.shelf_grey))
-            setTextColor(resColor(R.color.shelf_grey))
-        }
-        val heroCard = card().apply {
-            val row = LinearLayout(this@SettingsActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            row.addView(heroLeft)
-            row.addView(statusCircle)
-            addView(row)
-        }
-        root.addView(heroCard)
-
-        // 3. Info card (LuckyTool-style icon rows: icon + bold label, value
-        // below it, hairline dividers).
-        val infoRows = card().apply {
-            val rows = listOf(
-                Triple(R.drawable.ic_info_package, "模块包名", "dev.roy.applibrary"),
-                Triple(R.drawable.ic_info_version, "版本", BuildConfig.VERSION_NAME),
-                Triple(R.drawable.ic_info_scope, "作用域", "com.android.launcher"),
-                Triple(R.drawable.ic_info_framework, "框架", "Vector · API 102"),
-                Triple(R.drawable.ic_info_source, "来源", "ONEXTBox（GPL-3.0）"),
-            )
-            rows.forEachIndexed { index, (icon, label, value) ->
-                addView(infoRow(icon, label, value))
-                if (index < rows.size - 1) addView(divider())
-            }
-        }
-        root.addView(infoRows)
-
-        // 4. Switch card: title + subtitle on the left, Switch on the right.
-        val switchRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val switchText = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        switchText.addView(text(getString(R.string.settings_toggle), 16f))
-        switchText.addView(text(getString(R.string.settings_intro), 13f, textColor = resColor(R.color.shelf_text_secondary)))
-        toggle = Switch(this).apply {
-            isChecked = prefs.getBoolean(FeatureConfig.KEY, false)
-            tintSwitch(this)
-            setOnCheckedChangeListener { _, checked ->
-                if (!syncingToggle) save(checked)
-            }
-        }
-        switchRow.addView(switchText)
-        switchRow.addView(toggle)
-        statusView = text("", 13f, textColor = resColor(R.color.shelf_text_secondary)).apply {
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            )
-            lp.topMargin = dp(10)
-            layoutParams = lp
-        }
-        val switchCard = card().apply {
-            addView(switchRow)
-            addView(statusView)
-        }
-        root.addView(switchCard)
-
-        // 5. About card (LuckyTool "支持开发"-style: heart icon + bold title,
-        // then scope + restart notes + GPL attribution).
-        val aboutCard = card().apply {
-            val headerRow = LinearLayout(this@SettingsActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val heart = ImageView(this@SettingsActivity).apply {
-                setImageResource(R.drawable.ic_heart)
-                imageTintList = ColorStateList.valueOf(resColor(R.color.shelf_text_primary))
-                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
-                    marginEnd = dp(10)
-                }
-            }
-            headerRow.addView(heart)
-            headerRow.addView(text("关于本模块", 16f, bold = true).apply {
-                val lp = layoutParams as LinearLayout.LayoutParams
-                lp.topMargin = 0
-                layoutParams = lp
-            })
-            addView(headerRow)
-            addView(text(getString(R.string.settings_scope), 13f, textColor = resColor(R.color.shelf_text_secondary)))
-            addView(text(getString(R.string.settings_restart), 13f, textColor = resColor(R.color.shelf_text_secondary)))
-            addView(text(getString(R.string.settings_about), 13f, textColor = resColor(R.color.shelf_text_secondary)))
-        }
-        root.addView(aboutCard)
-
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(resColor(R.color.shelf_page_bg))
-            addView(root)
-        }
-        setContentView(scroll)
-
-        // Framework service binding (v1.0.2). XposedServiceHelper replays an
-        // already-bound service to a newly registered listener, so this also
-        // fires immediately when the service is already connected. Callbacks
-        // may arrive on a binder thread — hop to the UI thread.
         runCatching {
             XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
                 override fun onServiceBind(service: XposedService) {
@@ -250,44 +128,616 @@ class SettingsActivity : Activity() {
                 }
             })
         }
+        detectRootSourceAsync()
         refreshStatus()
     }
 
     override fun onResume() {
         super.onResume()
-        // Idempotent re-push: covers "switch flipped before the service bound".
         pushToFramework()
         refreshStatus()
     }
 
-    private fun save(checked: Boolean) {
-        // 1. Local file first (cache + READY/revision handshake, as before).
+    override fun onDestroy() {
+        super.onDestroy()
+        uiHandler.removeCallbacksAndMessages(null)
+    }
+
+    private fun resolvePalette(): Palette {
+        val themeMode = prefs.getInt(FeatureConfig.KEY_THEME_MODE, 0) // 0=System, 1=Light, 2=Dark
+        val oledBlack = prefs.getBoolean(FeatureConfig.KEY_OLED_BLACK, true)
+        val nightMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val systemDark = nightMask == Configuration.UI_MODE_NIGHT_YES
+        val isDark = when (themeMode) {
+            1 -> false
+            2 -> true
+            else -> systemDark
+        }
+        return if (!isDark) {
+            // Light mode — exact LuckyTool Reborn palette
+            Palette(
+                isDark = false,
+                isOled = false,
+                pageBg = Color.parseColor("#F5F6F8"),
+                cardBg = Color.parseColor("#ECEEF2"),
+                heroActiveBg = Color.parseColor("#D4D7DC"),
+                heroPendingBg = Color.parseColor("#E5DEC9"),
+                heroInactiveBg = Color.parseColor("#E2E4E9"),
+                heroWatermarkStroke = Color.parseColor("#2B2E33"),
+                textPrimary = Color.parseColor("#18191C"),
+                textSecondary = Color.parseColor("#5E636B"),
+                divider = Color.parseColor("#DCDFE6"),
+                accent = Color.parseColor("#2563EB"),
+                danger = Color.parseColor("#DC2626"),
+                warning = Color.parseColor("#D97706"),
+                pillBg = Color.parseColor("#E0E3E9"),
+            )
+        } else if (oledBlack) {
+            // Dark mode with OLED Pure Black (#000000) enabled
+            Palette(
+                isDark = true,
+                isOled = true,
+                pageBg = Color.parseColor("#000000"),
+                cardBg = Color.parseColor("#121316"),
+                heroActiveBg = Color.parseColor("#1C2026"),
+                heroPendingBg = Color.parseColor("#262116"),
+                heroInactiveBg = Color.parseColor("#16171A"),
+                heroWatermarkStroke = Color.parseColor("#D0D5DD"),
+                textPrimary = Color.parseColor("#F3F4F6"),
+                textSecondary = Color.parseColor("#9CA3AF"),
+                divider = Color.parseColor("#23262D"),
+                accent = Color.parseColor("#60A5FA"),
+                danger = Color.parseColor("#F87171"),
+                warning = Color.parseColor("#FBBF24"),
+                pillBg = Color.parseColor("#1F2229"),
+            )
+        } else {
+            // Standard Dark mode (KernelSU / Shark dark slate surface)
+            Palette(
+                isDark = true,
+                isOled = false,
+                pageBg = Color.parseColor("#0F1115"),
+                cardBg = Color.parseColor("#1A1D24"),
+                heroActiveBg = Color.parseColor("#252A34"),
+                heroPendingBg = Color.parseColor("#2E281B"),
+                heroInactiveBg = Color.parseColor("#20232B"),
+                heroWatermarkStroke = Color.parseColor("#E2E8F0"),
+                textPrimary = Color.parseColor("#F3F4F6"),
+                textSecondary = Color.parseColor("#9CA3AF"),
+                divider = Color.parseColor("#2B303C"),
+                accent = Color.parseColor("#60A5FA"),
+                danger = Color.parseColor("#F87171"),
+                warning = Color.parseColor("#FBBF24"),
+                pillBg = Color.parseColor("#282D38"),
+            )
+        }
+    }
+
+    private fun applyWindowSystemBars(p: Palette) {
+        window.statusBarColor = p.pageBg
+        window.navigationBarColor = p.pageBg
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        window.decorView.setBackgroundColor(p.pageBg)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val controller = window.insetsController
+            val appearance = if (p.isDark) 0 else (
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                )
+            controller?.setSystemBarsAppearance(
+                appearance,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            )
+        }
+    }
+
+    private fun rebuildTheme() {
+        palette = resolvePalette()
+        applyWindowSystemBars(palette)
+        buildContentView()
+        refreshStatus()
+    }
+
+    private fun buildContentView() {
+        val p = palette
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(28))
+        }
+
+        // 1. Top Action Bar Row (Right-aligned Power Button + Info Button, LuckyTool Reborn style)
+        val topActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44),
+            )
+        }
+        val powerBtn = createTopActionButton(R.drawable.ic_power, "重启桌面作用域") {
+            showRestartScopeDialog()
+        }
+        val infoBtn = createTopActionButton(R.drawable.ic_info_circle, "关于与说明") {
+            showAboutDialog()
+        }
+        topActionRow.addView(powerBtn)
+        topActionRow.addView(infoBtn)
+        root.addView(topActionRow)
+
+        // 2. Large Page Title ("Shelf")
+        val pageTitle = TextView(this).apply {
+            text = getString(R.string.app_name)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            setTextColor(p.textPrimary)
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(14)
+                marginStart = dp(4)
+            }
+        }
+        root.addView(pageTitle)
+
+        // 3. Hero Status Banner Card (LuckyTool Reborn signature card with bottom-right clipped check circle)
+        heroCardContainer = FrameLayout(this).apply {
+            background = roundedRect(p.heroActiveBg, dpF(22))
+            clipToOutline = true
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(14)
+            }
+        }
+
+        val heroTextColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(92), dp(18))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        heroStatusView = TextView(this).apply {
+            text = "模块已激活"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+            setTextColor(p.textPrimary)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        heroVersionView = TextView(this).apply {
+            text = "版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextColor(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6) }
+        }
+        heroRootFrameworkView = TextView(this).apply {
+            text = "框架版本: Xposed API 102"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextColor(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(2) }
+        }
+        heroDesktopStatusView = TextView(this).apply {
+            text = "桌面作用域: 检测中..."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextColor(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(2) }
+        }
+
+        heroTextColumn.addView(heroStatusView)
+        heroTextColumn.addView(heroVersionView)
+        heroTextColumn.addView(heroRootFrameworkView)
+        heroTextColumn.addView(heroDesktopStatusView)
+
+        heroWatermarkView = HeroCheckWatermarkView(this, p.heroWatermarkStroke).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(106), dp(106), Gravity.BOTTOM or Gravity.END).apply {
+                rightMargin = -dp(14)
+                bottomMargin = -dp(18)
+            }
+        }
+
+        heroCardContainer.addView(heroTextColumn)
+        heroCardContainer.addView(heroWatermarkView)
+        root.addView(heroCardContainer)
+
+        // 4. Device & System Info Card (LuckyTool Reborn style: borderless icon rows + expandable details)
+        val deviceCard = createCardContainer()
+        val marketName = getSystemProp("ro.vendor.oplus.market.name")
+            .ifEmpty { getSystemProp("ro.oppo.market.name") }
+        val modelText = if (marketName.isNotEmpty() && !marketName.equals(Build.MODEL, ignoreCase = true)) {
+            "${Build.BRAND} ${Build.MODEL} $marketName"
+        } else {
+            "${Build.BRAND} ${Build.MODEL}"
+        }
+        val colorOsVer = getSystemProp("ro.build.version.oplusrom")
+            .ifEmpty { getSystemProp("ro.build.version.opporom") }
+            .ifEmpty { "ColorOS 17" }
+        val systemText = "Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}) · $colorOsVer"
+        val buildDisplay = Build.DISPLAY.ifEmpty { Build.ID }
+
+        deviceCard.addView(createLuckyInfoRow(R.drawable.ic_device_phone, "型号", modelText))
+        deviceCard.addView(createLuckyInfoRow(R.drawable.ic_info_framework, "系统", systemText))
+        deviceCard.addView(createLuckyInfoRow(R.drawable.ic_info_version, "版本", buildDisplay))
+
+        // Expandable extra rows container
+        val extraInfoContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        extraInfoContainer.addView(createLuckyInfoRow(R.drawable.ic_info_package, "模块包名", BuildConfig.APPLICATION_ID))
+        extraInfoContainer.addView(createLuckyInfoRow(R.drawable.ic_info_scope, "作用域", AppLibraryModule.LAUNCHER_PACKAGE))
+        extraInfoContainer.addView(createLuckyInfoRow(R.drawable.ic_info_source, "指令集与衍生来源", "${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"} · ONEXTBox (GPL-3.0)"))
+        deviceCard.addView(extraInfoContainer)
+
+        val expandHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(12), dp(4), dp(4))
+            background = selectableItemBg()
+            isClickable = true
+        }
+        val expandLabel = TextView(this).apply {
+            text = "更多设备与模块信息"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(p.textSecondary)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val expandChevron = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_down)
+            imageTintList = ColorStateList.valueOf(p.textSecondary)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+        }
+        expandHeader.addView(expandLabel)
+        expandHeader.addView(expandChevron)
+        expandHeader.setOnClickListener {
+            val expanding = extraInfoContainer.visibility != View.VISIBLE
+            extraInfoContainer.visibility = if (expanding) View.VISIBLE else View.GONE
+            expandLabel.text = if (expanding) "收起更多信息" else "更多设备与模块信息"
+            expandChevron.animate().rotation(if (expanding) 180f else 0f).setDuration(180).start()
+        }
+        deviceCard.addView(expandHeader)
+        root.addView(deviceCard)
+
+        // 5. Feature Settings Card (Enable App Library + Subfolder Return Threshold Slider)
+        val featureCard = createCardContainer()
+        val switchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        val switchIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_info_scope)
+            imageTintList = ColorStateList.valueOf(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                marginEnd = dp(14)
+            }
+        }
+        val switchTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        switchTextCol.addView(TextView(this).apply {
+            text = getString(R.string.settings_toggle)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(p.textPrimary)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        switchTextCol.addView(TextView(this).apply {
+            text = getString(R.string.settings_intro)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(p.textSecondary)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(2) }
+        })
+        toggle = Switch(this).apply {
+            isChecked = prefs.getBoolean(FeatureConfig.KEY, false)
+            tintSwitch(this, p)
+            setOnCheckedChangeListener { _, checked ->
+                if (!syncingToggle) saveFeatureState(checked)
+            }
+        }
+        switchRow.addView(switchIcon)
+        switchRow.addView(switchTextCol)
+        switchRow.addView(toggle)
+        featureCard.addView(switchRow)
+
+        featureCard.addView(createHairlineDivider())
+
+        // Subfolder Return Threshold setting row + SeekBar (0s - 15s)
+        val currentThresholdMs = prefs.getLong(
+            FeatureConfig.KEY_FOLDER_THRESHOLD_MS,
+            FeatureConfig.DEFAULT_FOLDER_RETURN_THRESHOLD_MS,
+        ).coerceIn(0L, 15_000L)
+        val currentSec = (currentThresholdMs / 1000L).toInt()
+
+        val thresholdHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        val timerIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_timer)
+            imageTintList = ColorStateList.valueOf(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                marginEnd = dp(14)
+            }
+        }
+        val thresholdTitleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        thresholdTitleCol.addView(TextView(this).apply {
+            text = "子文件夹回退时间阈值"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            setTextColor(p.textPrimary)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        thresholdTitleCol.addView(TextView(this).apply {
+            text = "阈值内退出应用回退至展开的子文件夹；超过阈值自动收起子文件夹并回退至外层分类卡片"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(p.textSecondary)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(2) }
+        })
+        thresholdValueText = TextView(this).apply {
+            text = formatThresholdLabel(currentSec)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(p.accent)
+            setTypeface(typeface, Typeface.BOLD)
+            background = roundedRect(p.pillBg, dpF(10))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        thresholdHeader.addView(timerIcon)
+        thresholdHeader.addView(thresholdTitleCol)
+        thresholdHeader.addView(thresholdValueText)
+        featureCard.addView(thresholdHeader)
+
+        thresholdSeekBar = SeekBar(this).apply {
+            max = 15
+            progress = currentSec
+            thumbTintList = ColorStateList.valueOf(p.accent)
+            progressTintList = ColorStateList.valueOf(p.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(p.divider)
+            setPadding(dp(36), dp(6), dp(12), dp(6))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    thresholdValueText.text = formatThresholdLabel(progress)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    val sec = seekBar?.progress ?: 5
+                    saveThresholdMs(sec * 1000L)
+                }
+            })
+        }
+        featureCard.addView(thresholdSeekBar)
+
+        saveHintView = TextView(this).apply {
+            text = ""
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(p.textSecondary)
+            setPadding(dp(36), dp(4), 0, dp(2))
+        }
+        featureCard.addView(saveHintView)
+        root.addView(featureCard)
+
+        // 6. Theme & OLED Pure Black Card
+        val themeCard = createCardContainer()
+        val themeHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(10))
+        }
+        val themeIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_theme_palette)
+            imageTintList = ColorStateList.valueOf(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                marginEnd = dp(14)
+            }
+        }
+        val themeTitleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        themeTitleCol.addView(TextView(this).apply {
+            text = "界面主题与深色模式"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            setTextColor(p.textPrimary)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        val currentThemeMode = prefs.getInt(FeatureConfig.KEY_THEME_MODE, 0)
+        val segGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = roundedRect(p.pillBg, dpF(12))
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+        }
+        val modes = listOf(0 to "跟随系统", 1 to "浅色", 2 to "深色")
+        for ((modeVal, modeLabel) in modes) {
+            val selected = currentThemeMode == modeVal
+            val chip = TextView(this).apply {
+                text = modeLabel
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(if (selected) p.textPrimary else p.textSecondary)
+                if (selected) setTypeface(typeface, Typeface.BOLD)
+                background = if (selected) roundedRect(p.cardBg, dpF(10)) else null
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                setOnClickListener {
+                    if (currentThemeMode != modeVal) {
+                        prefs.edit().putInt(FeatureConfig.KEY_THEME_MODE, modeVal).apply()
+                        rebuildTheme()
+                    }
+                }
+            }
+            segGroup.addView(chip)
+        }
+        themeHeaderRow.addView(themeIcon)
+        themeHeaderRow.addView(themeTitleCol)
+        themeHeaderRow.addView(segGroup)
+        themeCard.addView(themeHeaderRow)
+
+        themeCard.addView(createHairlineDivider())
+
+        val oledRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(36), dp(10), 0, dp(2))
+        }
+        val oledTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        oledTextCol.addView(TextView(this).apply {
+            text = "深色模式使用 OLED 纯黑背景"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTextColor(p.textPrimary)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        oledTextCol.addView(TextView(this).apply {
+            text = "在深色模式下将页面背景设为 #000000 纯黑，搭配高对比度暗灰卡片"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(p.textSecondary)
+        })
+        val oledSwitch = Switch(this).apply {
+            isChecked = prefs.getBoolean(FeatureConfig.KEY_OLED_BLACK, true)
+            tintSwitch(this, p)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(FeatureConfig.KEY_OLED_BLACK, checked).apply()
+                if (palette.isDark) rebuildTheme()
+            }
+        }
+        oledRow.addView(oledTextCol)
+        oledRow.addView(oledSwitch)
+        themeCard.addView(oledRow)
+        root.addView(themeCard)
+
+        // 7. Support & Attribution Card (LuckyTool Reborn "支持开发" style)
+        val supportCard = createCardContainer().apply {
+            isClickable = true
+            setOnClickListener { showAboutDialog() }
+        }
+        val supportRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val heartIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_heart)
+            imageTintList = ColorStateList.valueOf(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                marginEnd = dp(14)
+            }
+        }
+        val supportCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        supportCol.addView(TextView(this).apply {
+            text = "关于与开源致谢"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(p.textPrimary)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        supportCol.addView(TextView(this).apply {
+            text = "ZechXavier / Shelf · 衍生自 MiToverG422/ONEXTBox (GPL-3.0)"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(p.textSecondary)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(2) }
+        })
+        val rightChevron = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            imageTintList = ColorStateList.valueOf(p.textSecondary)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+        }
+        supportRow.addView(heartIcon)
+        supportRow.addView(supportCol)
+        supportRow.addView(rightChevron)
+        supportCard.addView(supportRow)
+        root.addView(supportCard)
+
+        // 8. Footer Note
+        val footerText = TextView(this).apply {
+            text = "作用域仅限 com.android.launcher（系统桌面）\n支持 ColorOS 17 标准模式与抽屉模式"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(p.textSecondary)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setLineSpacing(dpF(2), 1.0f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(12)
+            }
+        }
+        root.addView(footerText)
+
+        val scrollView = ScrollView(this).apply {
+            setBackgroundColor(p.pageBg)
+            isVerticalScrollBarEnabled = false
+            addView(root)
+        }
+        setContentView(scrollView)
+    }
+
+    private fun formatThresholdLabel(seconds: Int): String =
+        if (seconds <= 0) "立即收起 (0s)" else "${seconds} 秒"
+
+    private fun saveFeatureState(checked: Boolean) {
         val revision = prefs.getLong(FeatureConfig.REVISION_KEY, 0L) + 1
-        val ok = prefs.edit()
+        prefs.edit()
             .putBoolean(FeatureConfig.KEY, checked)
             .putBoolean(FeatureConfig.READY_KEY, true)
             .putLong(FeatureConfig.REVISION_KEY, revision)
             .commit()
-        statusView.text = if (ok) {
-            getString(if (checked) R.string.settings_saved_on else R.string.settings_saved_off)
-        } else {
-            getString(R.string.settings_save_failed)
-        }
-        // 2. Push the same values to the framework daemon (v1.0.2). The
-        // local write alone never reaches the hook side — a failed push is
-        // shown, never silently swallowed.
         if (!pushToFramework()) {
             syncFailed = true
         }
         refreshStatus()
     }
 
-    /**
-     * Push the local switch value to the framework daemon's RemotePreferences
-     * database (v1.0.2). Returns false when the service is not bound yet or
-     * the commit fails; also records the outcome for the status area.
-     * Idempotent: re-pushing the same values is a no-op for the hook side.
-     */
+    private fun saveThresholdMs(thresholdMs: Long) {
+        val revision = prefs.getLong(FeatureConfig.REVISION_KEY, 0L) + 1
+        prefs.edit()
+            .putLong(FeatureConfig.KEY_FOLDER_THRESHOLD_MS, thresholdMs)
+            .putBoolean(FeatureConfig.READY_KEY, true)
+            .putLong(FeatureConfig.REVISION_KEY, revision)
+            .commit()
+        if (!pushToFramework()) {
+            syncFailed = true
+        }
+        Toast.makeText(
+            this,
+            "回退阈值已设为 ${thresholdMs / 1000L} 秒",
+            Toast.LENGTH_SHORT,
+        ).show()
+        refreshStatus()
+    }
+
     private fun pushToFramework(): Boolean {
         val service = xposedService ?: run {
             syncFailed = true
@@ -297,8 +747,12 @@ class SettingsActivity : Activity() {
             val remote = service.getRemotePreferences(FeatureConfig.GROUP)
             val editor = remote.edit()
             FeatureConfig.pushEntries(
-                prefs.getBoolean(FeatureConfig.KEY, false),
-                prefs.getLong(FeatureConfig.REVISION_KEY, 0L),
+                checked = prefs.getBoolean(FeatureConfig.KEY, false),
+                revision = prefs.getLong(FeatureConfig.REVISION_KEY, 0L),
+                thresholdMs = prefs.getLong(
+                    FeatureConfig.KEY_FOLDER_THRESHOLD_MS,
+                    FeatureConfig.DEFAULT_FOLDER_RETURN_THRESHOLD_MS,
+                ),
             ).forEach { (key, value) ->
                 when (value) {
                     is Boolean -> editor.putBoolean(key, value)
@@ -312,101 +766,240 @@ class SettingsActivity : Activity() {
         return pushed
     }
 
-    /** Daemon RemotePreferences when the service is connected, else null. */
     private fun remotePrefsOrNull(): SharedPreferences? {
         val service = xposedService ?: return null
         return runCatching { service.getRemotePreferences(FeatureConfig.GROUP) }.getOrNull()
     }
 
     private fun refreshStatus() {
+        val p = palette
         val remote = remotePrefsOrNull()
-        // Framework value wins when the service is connected; local file is
-        // the fallback (and the only source before first bind).
-        val on = remote?.getBoolean(FeatureConfig.KEY, false)
+        val serviceBound = xposedService != null
+        val switchOn = remote?.getBoolean(FeatureConfig.KEY, prefs.getBoolean(FeatureConfig.KEY, false))
             ?: prefs.getBoolean(FeatureConfig.KEY, false)
+
         syncingToggle = true
         try {
-            toggle.isChecked = on
+            if (::toggle.isInitialized) toggle.isChecked = switchOn
         } finally {
             syncingToggle = false
         }
-        var saveStatus = getString(if (on) R.string.settings_saved_on else R.string.settings_saved_off)
-        if (syncFailed) saveStatus += "\n" + getString(R.string.settings_sync_failed)
-        statusView.text = saveStatus
-        // Hook status: prefer the daemon copy (the hook side writes there);
-        // fall back to the local file.
-        val statusPrefs = remote ?: prefs
-        val hookStatus = statusPrefs.getString(FeatureConfig.STATUS_KEY, null)
-        heroStatusView.text = HookStatus.shortText(hookStatus)
-        hookStatusView.text = HookStatus.text(
-            hookStatus,
-            statusPrefs.getString(FeatureConfig.STATUS_DETAIL_KEY, "") ?: "",
-            statusPrefs.getLong(FeatureConfig.STATUS_TIME_KEY, 0L),
-        )
-        // Hero check circle: blue = installed, red = error, grey = not
-        // reported yet (v1.0.3 replaces the v1.0.2 status dot).
-        val circleColor = when (HookStatus.dot(hookStatus)) {
-            HookStatus.Dot.GREEN -> resColor(R.color.shelf_accent)
-            HookStatus.Dot.RED -> resColor(R.color.shelf_danger)
-            HookStatus.Dot.GREY -> resColor(R.color.shelf_grey)
+
+        // Query live Binder heartbeat from ShelfStatusProvider
+        val snapshot = ShelfStatusProvider.querySnapshotBundle()
+        val launcherAlive = snapshot.getBoolean(ShelfStatusProvider.EXTRA_ALIVE, false)
+        val launcherPid = snapshot.getInt(ShelfStatusProvider.EXTRA_PID, -1)
+        val liveStatus = snapshot.getString(ShelfStatusProvider.EXTRA_STATUS, null)
+            ?: remote?.getString(FeatureConfig.STATUS_KEY, null)
+            ?: prefs.getString(FeatureConfig.STATUS_KEY, null)
+        val liveDetail = snapshot.getString(ShelfStatusProvider.EXTRA_DETAIL, "")
+            ?.takeIf { it.isNotEmpty() }
+            ?: remote?.getString(FeatureConfig.STATUS_DETAIL_KEY, "")
+            ?: prefs.getString(FeatureConfig.STATUS_DETAIL_KEY, "")
+            ?: ""
+        val liveTime = snapshot.getLong(ShelfStatusProvider.EXTRA_TIME, 0L)
+            .takeIf { it > 0L }
+            ?: remote?.getLong(FeatureConfig.STATUS_TIME_KEY, 0L)
+            ?: prefs.getLong(FeatureConfig.STATUS_TIME_KEY, 0L)
+        val activeLauncherEnabled = snapshot.getBoolean(ShelfStatusProvider.EXTRA_ENABLED, switchOn)
+
+        // Determine if switch changed since launcher process last initialized
+        val pendingRestart = launcherAlive && (
+            (switchOn && liveStatus == FeatureConfig.STATUS_DISABLED) ||
+                (!switchOn && liveStatus == FeatureConfig.STATUS_INSTALLED) ||
+                (activeLauncherEnabled != switchOn)
+            )
+
+        // Effective status: if XposedService is bound and switch is on, module is active in framework
+        val effectiveStatus = when {
+            liveStatus != null -> liveStatus
+            serviceBound && switchOn -> FeatureConfig.STATUS_INSTALLED
+            serviceBound && !switchOn -> FeatureConfig.STATUS_DISABLED
+            else -> null
         }
-        statusCircle.background = ringDrawable(circleColor)
-        statusCircle.setTextColor(circleColor)
-        frameworkSwitchView.text = frameworkSwitchText(remote)
+
+        val dotState = HookStatus.dot(effectiveStatus, alive = launcherAlive || serviceBound, pendingRestart = pendingRestart)
+        val heroBgColor = when (dotState) {
+            HookStatus.Dot.GREEN -> p.heroActiveBg
+            HookStatus.Dot.AMBER -> p.heroPendingBg
+            HookStatus.Dot.RED -> p.heroPendingBg
+            HookStatus.Dot.GREY -> p.heroInactiveBg
+        }
+        heroCardContainer.background = roundedRect(heroBgColor, dpF(22))
+
+        val frameworkName = runCatching { xposedService?.frameworkName }.getOrNull() ?: "Vector / LSPosed"
+        val apiVer = runCatching { xposedService?.apiVersion }.getOrNull() ?: 102
+        val rootInfo = cachedRootSource ?: "Root / Xposed"
+
+        heroStatusView.text = when {
+            pendingRestart -> "待重启作用域"
+            effectiveStatus == FeatureConfig.STATUS_INSTALLED && launcherAlive -> "模块已激活"
+            effectiveStatus == FeatureConfig.STATUS_INSTALLED && serviceBound -> "模块已激活"
+            effectiveStatus == FeatureConfig.STATUS_DISABLED -> "模块未启用"
+            effectiveStatus == FeatureConfig.STATUS_UNAVAILABLE -> "环境不兼容"
+            serviceBound -> "模块已就绪"
+            else -> "模块未激活"
+        }
+        heroVersionView.text = "版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+        heroRootFrameworkView.text = "Root与框架: $rootInfo · $frameworkName (API $apiVer)"
+        heroDesktopStatusView.text = when {
+            pendingRestart && launcherAlive -> "桌面作用域: 配置已更改，请点击右上角重启桌面 (PID $launcherPid)"
+            launcherAlive && effectiveStatus == FeatureConfig.STATUS_INSTALLED -> "桌面作用域: 运行中 (PID $launcherPid · 实时心跳正常)"
+            launcherAlive && effectiveStatus == FeatureConfig.STATUS_DISABLED -> "桌面作用域: 已连接 (PID $launcherPid · 开关关闭)"
+            serviceBound && switchOn -> "桌面作用域: 框架已就绪（返回桌面或点右上角重启即连接）"
+            !switchOn -> "桌面作用域: 资源库开关未开启"
+            else -> HookStatus.text(effectiveStatus, liveDetail, liveTime, launcherAlive, launcherPid, pendingRestart)
+        }
+
+        val watermarkColor = when (dotState) {
+            HookStatus.Dot.GREEN -> p.heroWatermarkStroke
+            HookStatus.Dot.AMBER -> p.warning
+            HookStatus.Dot.RED -> p.danger
+            HookStatus.Dot.GREY -> withAlpha(p.textSecondary, 110)
+        }
+        heroWatermarkView.updateStrokeColor(watermarkColor)
+
+        var saveStatus = getString(if (switchOn) R.string.settings_saved_on else R.string.settings_saved_off)
+        if (syncFailed && !serviceBound) {
+            saveStatus += "\n" + getString(R.string.settings_sync_failed)
+        }
+        saveHintView.text = saveStatus
     }
 
-    /** "框架侧开关：开 / 关 / 未知" — read straight from the daemon. */
-    private fun frameworkSwitchText(remote: SharedPreferences?): String {
-        if (remote == null) return getString(R.string.settings_framework_unknown)
-        return runCatching {
-            if (!remote.contains(FeatureConfig.KEY)) {
-                getString(R.string.settings_framework_unknown_empty)
-            } else if (remote.getBoolean(FeatureConfig.KEY, false)) {
-                getString(R.string.settings_framework_on)
-            } else {
-                getString(R.string.settings_framework_off)
+    /**
+     * Detect Root manager (KernelSU / APatch / Magisk) asynchronously without blocking the UI thread.
+     */
+    private fun detectRootSourceAsync() {
+        rootExecutor.execute {
+            val ksuVer = getSystemProp("ro.ksu.version")
+            val detected = when {
+                ksuVer.isNotEmpty() -> "KernelSU ($ksuVer)"
+                File("/data/adb/ksu").exists() -> "KernelSU"
+                File("/data/adb/ap").exists() -> "APatch"
+                File("/data/adb/magisk").exists() -> "Magisk"
+                else -> {
+                    val suVer = runCatching {
+                        val proc = ProcessBuilder("su", "-v").redirectErrorStream(true).start()
+                        val out = proc.inputStream.bufferedReader().readLine()?.trim().orEmpty()
+                        proc.waitFor()
+                        out
+                    }.getOrDefault("")
+                    when {
+                        suVer.contains("KernelSU", ignoreCase = true) -> suVer
+                        suVer.contains("MAGISK", ignoreCase = true) -> suVer
+                        suVer.isNotEmpty() -> "Root ($suVer)"
+                        else -> "Root (su)"
+                    }
+                }
             }
-        }.getOrDefault(getString(R.string.settings_framework_unknown))
-    }
-
-    // ---- UI helpers (LuckyTool-style cards; colours from values-night) ----
-
-    private fun resColor(id: Int): Int = getColor(id)
-
-    /** A rounded-rectangle card: card_bg, 24dp corners, 16dp padding, 12dp gap below. */
-    private fun card(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = GradientDrawable().apply {
-            setColor(resColor(R.color.shelf_card_bg))
-            cornerRadius = dpF(24)
+            cachedRootSource = detected
+            uiHandler.post { refreshStatus() }
         }
-        val lp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        )
-        lp.bottomMargin = dp(12)
-        layoutParams = lp
-        setPadding(dp(16), dp(16), dp(16), dp(16))
     }
 
-    /** Ring (transparent fill, 2dp stroke) for the hero check circle. */
-    private fun ringDrawable(ringColor: Int): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setStroke(dp(2), ringColor)
-        setColor(Color.TRANSPARENT)
+    /**
+     * Top-right Power button action: confirm & force-stop / restart `com.android.launcher` scope.
+     */
+    private fun showRestartScopeDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("重启桌面作用域")
+            .setMessage("即将通过 Root 权限强制重启系统桌面 (com.android.launcher)，所有开关与时间阈值改动将立即生效。是否继续？")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("立即重启") { _, _ ->
+                restartLauncherScope()
+            }
+            .show()
     }
 
-    /** LuckyTool-style icon row: icon + bold label, value below the label. */
-    private fun infoRow(iconRes: Int, label: String, value: String): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, dp(10))
+    private fun restartLauncherScope() {
+        Toast.makeText(this, "正在重启系统桌面作用域...", Toast.LENGTH_SHORT).show()
+        rootExecutor.execute {
+            val cmd = "am force-stop ${AppLibraryModule.LAUNCHER_PACKAGE} || killall ${AppLibraryModule.LAUNCHER_PACKAGE} || pkill -f ${AppLibraryModule.LAUNCHER_PACKAGE}"
+            val code = runCatching {
+                val process = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+                process.waitFor()
+            }.getOrDefault(-1)
+            uiHandler.post {
+                if (code == 0) {
+                    Toast.makeText(this, "系统桌面已重启，返回桌面即可生效", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "重启命令执行失败 (exit=$code)，请检查 Root 授权或在 LSPosed 中重启作用域", Toast.LENGTH_LONG).show()
+                }
+                refreshStatus()
+                uiHandler.postDelayed({ refreshStatus() }, 1500L)
+            }
+        }
+    }
+
+    private fun showAboutDialog() {
+        val msg = buildString {
+            appendLine("Shelf v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            appendLine("包名：${BuildConfig.APPLICATION_ID}")
+            appendLine("作用域：${AppLibraryModule.LAUNCHER_PACKAGE}")
+            appendLine()
+            appendLine("1. 桌面最后一页继续左滑即可进入仿 iOS 资源库，同时支持标准模式与抽屉模式。")
+            appendLine("2. 支持子文件夹动态回退时间阈值：阈值内退出应用回退至展开的子文件夹；超时自动收起子文件夹并回退至外层分类卡片。")
+            appendLine("3. 许可证与来源：独立衍生自 MiToverG422/ONEXTBox (GPL-3.0, commit 0e7eaaa)。")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("关于 Shelf")
+            .setMessage(msg.trim())
+            .setPositiveButton("确定", null)
+            .show()
+    }
+
+    // ---- UI Component Helpers ----
+
+    private fun createTopActionButton(iconRes: Int, contentDesc: String, onClick: () -> Unit): FrameLayout {
+        val p = palette
+        return FrameLayout(this).apply {
+            contentDescription = contentDesc
+            isClickable = true
+            isFocusable = true
+            background = RippleDrawable(
+                ColorStateList.valueOf(withAlpha(p.textPrimary, 28)),
+                null,
+                roundedRect(Color.WHITE, dpF(20)),
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                marginStart = dp(6)
+            }
             val icon = ImageView(this@SettingsActivity).apply {
                 setImageResource(iconRes)
-                imageTintList = ColorStateList.valueOf(resColor(R.color.shelf_text_primary))
-                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
-                    marginEnd = dp(12)
+                imageTintList = ColorStateList.valueOf(p.textPrimary)
+                layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+            }
+            addView(icon)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun createCardContainer(): LinearLayout {
+        val p = palette
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedRect(p.cardBg, dpF(22))
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(14)
+            }
+        }
+    }
+
+    private fun createLuckyInfoRow(iconRes: Int, label: String, value: String): LinearLayout {
+        val p = palette
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(9), dp(2), dp(9))
+            val icon = ImageView(this@SettingsActivity).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(p.textPrimary)
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(16)
                 }
             }
             val textCol = LinearLayout(this@SettingsActivity).apply {
@@ -415,68 +1008,67 @@ class SettingsActivity : Activity() {
             }
             textCol.addView(TextView(this@SettingsActivity).apply {
                 text = label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                setTextColor(resColor(R.color.shelf_text_primary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                setTextColor(p.textPrimary)
                 setTypeface(typeface, Typeface.BOLD)
             })
             textCol.addView(TextView(this@SettingsActivity).apply {
                 text = value
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setTextColor(resColor(R.color.shelf_text_secondary))
-                val lp = LinearLayout.LayoutParams(
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTextColor(p.textSecondary)
+                layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                )
-                lp.topMargin = dp(2)
-                layoutParams = lp
+                ).apply { topMargin = dp(2) }
             })
             addView(icon)
             addView(textCol)
         }
+    }
 
-    /** Hairline divider between info rows. */
-    private fun divider(): View = View(this).apply {
-        setBackgroundColor(resColor(R.color.shelf_divider))
+    private fun createHairlineDivider(): View = View(this).apply {
+        setBackgroundColor(palette.divider)
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             dp(1),
-        )
+        ).apply {
+            topMargin = dp(6)
+            bottomMargin = dp(6)
+        }
     }
 
-    private fun text(
-        s: String,
-        sizeSp: Float,
-        bold: Boolean = false,
-        textColor: Int = resColor(R.color.shelf_text_primary),
-    ): TextView = TextView(this).apply {
-        text = s
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
-        setTextColor(textColor)
-        if (bold) setTypeface(typeface, Typeface.BOLD)
-        val lp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        )
-        lp.topMargin = dp(4)
-        layoutParams = lp
+    private fun roundedRect(fillColor: Int, radiusPx: Float): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = radiusPx
+        setColor(fillColor)
     }
 
-    /** Blue-accent switch thumb/track tint (v1.0.3; was KernelSU green). */
-    private fun tintSwitch(sw: Switch) {
-        val accent = resColor(R.color.shelf_accent)
+    private fun selectableItemBg(): RippleDrawable = RippleDrawable(
+        ColorStateList.valueOf(withAlpha(palette.textPrimary, 20)),
+        null,
+        roundedRect(Color.WHITE, dpF(12)),
+    )
+
+    private fun tintSwitch(sw: Switch, p: Palette) {
         val states = arrayOf(
             intArrayOf(android.R.attr.state_checked),
             intArrayOf(-android.R.attr.state_checked),
         )
         sw.thumbTintList = ColorStateList(
             states,
-            intArrayOf(accent, resColor(R.color.shelf_grey)),
+            intArrayOf(p.accent, p.textSecondary),
         )
         sw.trackTintList = ColorStateList(
             states,
-            intArrayOf(withAlpha(accent, 102), resColor(R.color.shelf_divider)),
+            intArrayOf(withAlpha(p.accent, 110), p.divider),
         )
     }
+
+    private fun getSystemProp(key: String): String = runCatching {
+        val clazz = Class.forName("android.os.SystemProperties")
+        val getMethod = clazz.getDeclaredMethod("get", String::class.java, String::class.java)
+        (getMethod.invoke(null, key, "") as? String)?.trim().orEmpty()
+    }.getOrDefault("")
 
     private fun withAlpha(color: Int, alpha: Int): Int =
         Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
@@ -486,4 +1078,44 @@ class SettingsActivity : Activity() {
 
     private fun dpF(v: Int): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics)
+
+    /**
+     * Custom canvas view drawing LuckyTool Reborn's signature thick-stroke Circle + Checkmark
+     * partially clipped at the bottom-right corner of the Hero Status Card.
+     */
+    private class HeroCheckWatermarkView(context: Context, initialColor: Int) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = initialColor
+        }
+        private val checkPath = Path()
+
+        fun updateStrokeColor(newColor: Int) {
+            if (paint.color != newColor) {
+                paint.color = newColor
+                invalidate()
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val stroke = w * 0.082f
+            paint.strokeWidth = stroke
+            val cx = w * 0.52f
+            val cy = h * 0.52f
+            val radius = (minOf(w, h) - stroke * 1.6f) * 0.44f
+            canvas.drawCircle(cx, cy, radius, paint)
+
+            checkPath.reset()
+            checkPath.moveTo(cx - radius * 0.42f, cy + radius * 0.02f)
+            checkPath.lineTo(cx - radius * 0.10f, cy + radius * 0.34f)
+            checkPath.lineTo(cx + radius * 0.46f, cy - radius * 0.26f)
+            canvas.drawPath(checkPath, paint)
+        }
+    }
 }

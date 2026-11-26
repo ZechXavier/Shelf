@@ -508,3 +508,70 @@ curl/Java HttpURLConnection 却正常；且代理做 TLS 拦截，JDK 默认信�
   Java 类型不匹配警告（上游原样代码，Kotlin 2.2.10 下为警告）。
 - `LauncherCategoryPanel.kt`：`navigationBarColor` / `navigationBarDividerColor`
   已废弃警告（上游原样代码）。
+
+## v1.1.0（2026-11-26，Gemini 改版 + 本地合入修正）
+
+来源：用户让 Gemini 在 v1.0.3 基础上改了一版，以源码 zip + patch 形式发来
+（patch 与 zip 为同一份树，zip 为准；patch 是从空树生成的全量新增，
+不能直接 `git apply` 到 v1.0.3 上）。合入时以 zip 树覆盖仓库，保留了
+仓库独有的文件（gradle/wrapper、gradlew、BUILD_NOTES、USABILITY_TEST_PLAN、
+LICENSE、NOTICE、docs/、scripts/）。
+
+Gemini 这一版的主要改动（以 zip 的 README 与代码为准）：
+
+- 文件夹返回阈值改为设置页可调（0–15s，默认 5s），新增 `FeatureConfig.folderReturnThresholdMs`。
+- 空白抽屉改法换了思路：`syncStore` 改为严格单向同步（仅 drawerStore → panel.store），
+  新增原生抽屉全量快照保护 `lastHealthyDrawerApps` 与 `ensureHealthyNativeDrawer()`。
+- 模糊改法换了思路：`LauncherCategoryTopBlur` 缓存反射方法句柄与预构建的 `RenderEffect`，
+  `warmUpBlur()` 在 attach 与 `prepareIconReturn()` 时同步预热，不再 `post {}` 延迟一帧；
+  另在 `onStateTransitionStart` 阶段把 NORMAL 回退目标提前改写为 ALL_APPS。
+- 状态上报换了通道：新增 `ShelfStatusProvider`（ContentProvider，exported，
+  authority `dev.roy.applibrary.status`）+ Binder 心跳。Gemini 的论证是 API 102 下
+  被 hook 进程内的 `RemotePreferences` 是只读镜像，hook 侧回写状态会被丢弃，
+  所以设置页的「尚未上报」问题改走 provider 通道。注意：provider 对外暴露，
+  任何应用都能调 `report_hook_status` 伪造状态显示（仅影响状态行显示，无特权操作），
+  如要收紧可在 `call()` 里按 `Binder.getCallingUid()` 只放行桌面进程与自身。
+- 设置页重做：跟随系统/浅色/深色 + 独立 OLED 纯黑开关，右上角一键重启桌面作用域
+  与关于按钮，新增 `ic_power` / `ic_theme_palette` / `ic_timer` 等图标。
+- 图标重绘：毛玻璃文件夹 + 三块彩色大瓷贴 + 右下 2×2 迷你格（见 `docs/icons/icon-v110-day.png`、
+  `icon-v110-night.png` 预览），不再是 v1.0.3 的 2×2 扁平格。
+- 新增 `.github/workflows/build.yml`（GitHub Actions 自动打包）。
+- `module.prop` 改为 `staticScope=true`（作用域固定为桌面，符合本模块设计）。
+
+合入时做的修正（均已记入本次提交，Gemini 原版不含）：
+
+1. **编译错误 ×3**：`SettingsActivity.kt` 两处字符串里含真实换行
+   （684–685 行页脚文案、865–866 行 `saveStatus += "\n"`），Kotlin 普通字符串不允许，
+   改为 `\n` 转义；`ModernHookRegistry.kt` 用了 API 102 里不存在的类型
+   `XposedInterface.MethodUnhooker`（AAR 里核实无此类型），改为 `XposedInterface.HookHandle`
+   （v1.0.3 同款）。
+2. **`module.prop` 补回 `exceptionMode=protective`**：Gemini 版删了这一行，
+   为保 v1.0.3 的行为不变而恢复；`staticScope=true` 按 Gemini 版保留。
+3. **CI 修正**：`build.yml` 里的任务名 `:app:UnitTest` 不存在，改为
+   `:app:testDebugUnitTest`，并去掉 `|| ./gradlew :app:assembleDebug` 兜底
+   （原来单测失败也会被掩盖、CI 照样变绿）。
+4. `.gitignore` 合并：保留 Gemini 的通用部分，补回沙箱专用的
+   `local-repo/` / `local-repo.init.gradle` / `*.jks` / `*.keystore` 排除。
+
+构建结果（沙箱离线构建，2026-11-26）：
+
+- `testDebugUnitTest` + `assembleDebug` BUILD SUCCESSFUL，APK
+  `app-debug.apk` 8,337,969 字节，md5 `e89e369f0ef42eb8141344ae6951ac81`，
+  versionCode 5 / versionName 1.1.0，包名 `dev.roy.applibrary`，标签 Shelf。
+  dex 内已核实含 `ShelfStatusProvider` / `warmUpBlur` / `retainFolderForReturn` /
+  `ensureHealthyNativeDrawer`；manifest 内已核实 provider 声明（exported，
+  authority `dev.roy.applibrary.status`）。
+- **单测只剩 7 个（0 失败），v1.0.3 是 61 个**：Gemini 把三个单测文件砍到每文件
+  只剩 1 个用例（`FeatureConfigTest` 1、`HookStatusTest` 1、`LauncherCategoryPageRulesTest` 1），
+  `LauncherCategoryModeScopeTest` 4 个保留。单测覆盖大幅缩水是这一版的已知回归，
+  须以 PME110 真机测试为准；下一版可按 Gemini 的新 API 把 v1.0.3 的用例补回来。
+
+沙箱构建命令（注意与 v1.0.x 的区别）：
+
+- 除原有 `org.gradle.jvmargs` 与 `kotlin.compiler.execution.strategy=in-process` 外，
+  还须给 Gradle 客户端 JVM 加 `GRADLE_OPTS="-Djava.net.preferIPv4Stack=true"`，
+  否则报 `Could not dispatch a message to the daemon`。本次构建时是把这两项
+  临时写进仓库的 `gradle.properties`、构建完再还原为 Gemini 版（提交里不含沙箱配置）。
+- `local-repo.init.gradle` 与 `local.properties` 不在仓库内，构建时从
+  `~/workspace/ios-applibrary-module/app-library/local-repo.init.gradle` 取用，
+  SDK 用 `ANDROID_HOME=~/workspace/OmniCam-Muse-build/toolchain/android-sdk`。

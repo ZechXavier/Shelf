@@ -1,10 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Shelf adaptive launcher icon, dark variant (system in dark mode).
-  Same 2x2 geometry as the light variant, but white squares + light-blue
-  accent on the deep-navy gradient background.
--->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@drawable/ic_launcher_background_night" />
     <foreground android:drawable="@drawable/ic_launcher_foreground_night" />
+    <monochrome android:drawable="@drawable/ic_launcher_foreground_night" />
 </adaptive-icon>

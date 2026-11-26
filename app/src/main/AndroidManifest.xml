@@ -4,7 +4,8 @@
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
-        android:theme="@android:style/Theme.DeviceDefault.Light">
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
             android:name=".SettingsActivity"
             android:exported="true"
@@ -16,6 +17,11 @@
                 <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name=".ShelfStatusProvider"
+            android:authorities="dev.roy.applibrary.status"
+            android:exported="true" />
 
         <meta-data
             android:name="xposedmodule"

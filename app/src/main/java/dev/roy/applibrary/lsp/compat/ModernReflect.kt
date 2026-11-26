@@ -3,220 +3,94 @@ package dev.roy.applibrary.lsp.compat
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
-import java.lang.reflect.Modifier
-import java.util.concurrent.ConcurrentHashMap
 
-/** Reflection helpers for the App Library hook targets (from ONEXTBox, GPL-3.0). */
 internal object ModernReflect {
-    private data class FieldKey(val targetClass: Class<*>, val fieldName: String)
+    fun findClass(name: String, loader: ClassLoader?): Class<*> =
+        Class.forName(name, false, loader)
 
-    private data class MethodCandidate(val method: Method, val parameters: Array<Class<*>>, val isStatic: Boolean)
-    private val methodTableCache = ConcurrentHashMap<Class<*>, Map<String, List<MethodCandidate>>>()
-    private val constructorTableCache = ConcurrentHashMap<Class<*>, List<Constructor<*>>>()
-    private val fieldCache = ConcurrentHashMap<FieldKey, Field>()
+    fun findClassIfExists(name: String, loader: ClassLoader?): Class<*>? =
+        runCatching { Class.forName(name, false, loader) }.getOrNull()
 
-    fun findClassIfExists(name: String, classLoader: ClassLoader?): Class<*>? =
-        runCatching { findClass(name, classLoader) }.getOrNull()
-
-    fun findClass(name: String, classLoader: ClassLoader?): Class<*> =
-        dev.roy.applibrary.lsp.HostClassLookup.load(name, false, classLoader)
-
-    fun getObjectField(target: Any, fieldName: String): Any? =
-        findField(target.javaClass, fieldName).read(target)
-
-    fun setObjectField(target: Any, fieldName: String, value: Any?) {
-        findField(target.javaClass, fieldName).write(target, value)
-    }
-
-    fun getStaticIntField(targetClass: Class<*>, fieldName: String): Int =
-        findField(targetClass, fieldName).read(null) as Int
-
-    fun getIntField(target: Any, fieldName: String): Int =
-        findField(target.javaClass, fieldName).apply { isAccessible = true }.getInt(target)
-
-    fun setIntField(target: Any, fieldName: String, value: Int) {
-        findField(target.javaClass, fieldName).apply { isAccessible = true }.setInt(target, value)
-    }
-
-    fun callMethod(target: Any?, methodName: String, vararg args: Any?): Any? {
-        val receiver = requireNotNull(target) { "Receiver is null for $methodName" }
-        val method = findBestMethod(receiver.javaClass, methodName, args, requireStatic = false)
-        return method.invoke(receiver, *args)
-    }
-
-    fun callStaticMethod(targetClass: Class<*>, methodName: String, vararg args: Any?): Any? {
-        val method = findBestMethod(targetClass, methodName, args, requireStatic = true)
-        return method.invoke(null, *args)
-    }
-
-    fun newInstance(targetClass: Class<*>, vararg args: Any?): Any {
-        var best: Constructor<*>? = null
-        var bestScore = Int.MAX_VALUE
-        for (candidate in allConstructors(targetClass)) {
-            val score = compatibilityScore(candidate.parameterTypes, args) ?: continue
-            if (score < bestScore) { best = candidate; bestScore = score }
-        }
-        val constructor = best
-            ?: throw NoSuchMethodException(
-                "No compatible constructor for ${targetClass.name}(${argumentTypes(args)})"
-            )
-        constructor.isAccessible = true
-        return constructor.newInstance(*args)
-    }
-
-    internal fun findMethodExact(
-        targetClass: Class<*>,
-        methodName: String,
-        parameterTypes: Array<out Class<*>>,
-    ): Method {
-        var current: Class<*>? = targetClass
+    fun findField(clazz: Class<*>, name: String): Field {
+        var current: Class<*>? = clazz
         while (current != null) {
-            runCatching { current.getDeclaredMethod(methodName, *parameterTypes) }
-                .getOrNull()
-                ?.let { method ->
-                    method.isAccessible = true
-                    return method
+            try {
+                return current.getDeclaredField(name).apply { isAccessible = true }
+            } catch (_: NoSuchFieldException) {
+                current = current.superclass
+            }
+        }
+        throw NoSuchFieldException("${clazz.name}#$name")
+    }
+
+    fun getObjectField(instance: Any, name: String): Any? =
+        findField(instance.javaClass, name).get(instance)
+
+    fun setObjectField(instance: Any, name: String, value: Any?) {
+        findField(instance.javaClass, name).set(instance, value)
+    }
+
+    fun findMethodExact(clazz: Class<*>, name: String, paramTypes: Array<Class<*>>): Method {
+        var current: Class<*>? = clazz
+        while (current != null) {
+            try {
+                return current.getDeclaredMethod(name, *paramTypes).apply { isAccessible = true }
+            } catch (_: NoSuchMethodException) {
+                current = current.superclass
+            }
+        }
+        throw NoSuchMethodException("${clazz.name}#$name")
+    }
+
+    private fun findBestMethod(clazz: Class<*>, name: String, args: Array<out Any?>): Method {
+        var current: Class<*>? = clazz
+        while (current != null) {
+            val match = current.declaredMethods.firstOrNull { m ->
+                m.name == name && m.parameterCount == args.size &&
+                    m.parameterTypes.indices.all { i ->
+                        val arg = args[i]
+                        val param = m.parameterTypes[i]
+                        if (arg == null) !param.isPrimitive
+                        else wrapPrimitive(param).isAssignableFrom(arg.javaClass)
+                    }
+            }
+            if (match != null) return match.apply { isAccessible = true }
+            current = current.superclass
+        }
+        throw NoSuchMethodException("${clazz.name}#$name/${args.size}")
+    }
+
+    fun callMethod(instance: Any?, name: String, vararg args: Any?): Any? {
+        requireNotNull(instance) { "Cannot call $name on null instance" }
+        return findBestMethod(instance.javaClass, name, args).invoke(instance, *args)
+    }
+
+    fun callStaticMethod(clazz: Class<*>, name: String, vararg args: Any?): Any? =
+        findBestMethod(clazz, name, args).invoke(null, *args)
+
+    fun newInstance(clazz: Class<*>, vararg args: Any?): Any {
+        val ctor: Constructor<*> = clazz.declaredConstructors.firstOrNull { c ->
+            c.parameterCount == args.size &&
+                c.parameterTypes.indices.all { i ->
+                    val arg = args[i]
+                    val param = c.parameterTypes[i]
+                    if (arg == null) !param.isPrimitive
+                    else wrapPrimitive(param).isAssignableFrom(arg.javaClass)
                 }
-            current = current.superclass
-        }
-        throw NoSuchMethodException(
-            "${targetClass.name}#$methodName(${parameterTypes.joinToString { it.name }})"
-        )
+        } ?: throw NoSuchMethodException("${clazz.name}.<init>/${args.size}")
+        ctor.isAccessible = true
+        return ctor.newInstance(*args)
     }
 
-    internal fun findDeclaredMethodExact(
-        targetClass: Class<*>,
-        methodName: String,
-        vararg parameterTypes: Class<*>,
-    ): Method = targetClass.getDeclaredMethod(methodName, *parameterTypes).apply {
-        isAccessible = true
+    private fun wrapPrimitive(type: Class<*>): Class<*> = when (type) {
+        Boolean::class.javaPrimitiveType -> java.lang.Boolean::class.java
+        Int::class.javaPrimitiveType -> java.lang.Integer::class.java
+        Long::class.javaPrimitiveType -> java.lang.Long::class.java
+        Float::class.javaPrimitiveType -> java.lang.Float::class.java
+        Double::class.javaPrimitiveType -> java.lang.Double::class.java
+        Byte::class.javaPrimitiveType -> java.lang.Byte::class.java
+        Short::class.javaPrimitiveType -> java.lang.Short::class.java
+        Char::class.javaPrimitiveType -> java.lang.Character::class.java
+        else -> type
     }
-
-    private fun findBestMethod(
-        targetClass: Class<*>,
-        methodName: String,
-        args: Array<out Any?>,
-        requireStatic: Boolean,
-    ): Method {
-        var best: Method? = null
-        var bestScore = Int.MAX_VALUE
-        for (candidate in allMethods(targetClass)[methodName].orEmpty()) {
-            if (requireStatic && !candidate.isStatic) continue
-            val score = compatibilityScore(candidate.parameters, args) ?: continue
-            // Keep the original first-match ordering for equal compatibility scores.
-            if (score < bestScore) { best = candidate.method; bestScore = score }
-        }
-        val method = best
-            ?: throw NoSuchMethodException(
-                "${targetClass.name}#$methodName(${argumentTypes(args)})"
-            )
-        method.isAccessible = true
-        return method
-    }
-
-    private fun allMethods(targetClass: Class<*>): Map<String, List<MethodCandidate>> {
-        methodTableCache[targetClass]?.let { return it }
-        val methods = LinkedHashMap<String, Method>()
-        var current: Class<*>? = targetClass
-        while (current != null) {
-            current.declaredMethods.forEach { method ->
-                val key = method.name + method.parameterTypes.joinToString(prefix = "(") { it.name }
-                methods.putIfAbsent(key, method)
-            }
-            current = current.superclass
-        }
-        targetClass.interfaces.forEach { intf ->
-            intf.methods.forEach { method ->
-                val key = method.name + method.parameterTypes.joinToString(prefix = "(") { it.name }
-                methods.putIfAbsent(key, method)
-            }
-        }
-        val resolved = methods.values.map { method ->
-            MethodCandidate(method, method.parameterTypes, Modifier.isStatic(method.modifiers))
-        }.groupBy { it.method.name }
-        return methodTableCache.putIfAbsent(targetClass, resolved) ?: resolved
-    }
-
-    private fun allConstructors(targetClass: Class<*>): List<Constructor<*>> {
-        constructorTableCache[targetClass]?.let { return it }
-        val resolved = targetClass.declaredConstructors.toList()
-        return constructorTableCache.putIfAbsent(targetClass, resolved) ?: resolved
-    }
-
-    private fun findField(targetClass: Class<*>, fieldName: String): Field {
-        val key = FieldKey(targetClass, fieldName)
-        fieldCache[key]?.let { return it }
-        var current: Class<*>? = targetClass
-        while (current != null) {
-            runCatching { current.getDeclaredField(fieldName) }
-                .getOrNull()
-                ?.let { field ->
-                    field.isAccessible = true
-                    return fieldCache.putIfAbsent(key, field) ?: field
-                }
-            current = current.superclass
-        }
-        throw NoSuchFieldException("${targetClass.name}#$fieldName")
-    }
-
-    private fun Field.read(receiver: Any?): Any? {
-        isAccessible = true
-        return get(receiver)
-    }
-
-    private fun Field.write(receiver: Any?, value: Any?) {
-        isAccessible = true
-        set(receiver, value)
-    }
-
-    private fun compatibilityScore(
-        parameterTypes: Array<Class<*>>,
-        args: Array<out Any?>,
-    ): Int? {
-        if (parameterTypes.size != args.size) return null
-        var score = 0
-        parameterTypes.forEachIndexed { index, parameterType ->
-            val argument = args[index]
-            if (argument == null) {
-                if (parameterType.isPrimitive) return null
-                score += 4
-                return@forEachIndexed
-            }
-            val argumentClass = argument.javaClass
-            val boxedParameter = parameterType.boxed()
-            when {
-                boxedParameter == argumentClass -> Unit
-                boxedParameter.isAssignableFrom(argumentClass) -> score += inheritanceDistance(argumentClass, boxedParameter)
-                else -> return null
-            }
-        }
-        return score
-    }
-
-    private fun Class<*>.boxed(): Class<*> = when (this) {
-        java.lang.Boolean.TYPE -> Boolean::class.javaObjectType
-        java.lang.Byte.TYPE -> Byte::class.javaObjectType
-        java.lang.Character.TYPE -> Char::class.javaObjectType
-        java.lang.Short.TYPE -> Short::class.javaObjectType
-        java.lang.Integer.TYPE -> Int::class.javaObjectType
-        java.lang.Long.TYPE -> Long::class.javaObjectType
-        java.lang.Float.TYPE -> Float::class.javaObjectType
-        java.lang.Double.TYPE -> Double::class.javaObjectType
-        java.lang.Void.TYPE -> java.lang.Void::class.java
-        else -> this
-    }
-
-    private fun inheritanceDistance(child: Class<*>, parent: Class<*>): Int {
-        if (parent.isInterface) return 1
-        var distance = 0
-        var current: Class<*>? = child
-        while (current != null && current != parent) {
-            distance++
-            current = current.superclass
-        }
-        return distance
-    }
-
-    private fun argumentTypes(args: Array<out Any?>): String =
-        args.joinToString { it?.javaClass?.name ?: "null" }
 }
