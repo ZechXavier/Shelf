@@ -49,7 +49,8 @@ internal class ShelfDebugJournal(private val limit: Int = 512) {
 
     @Synchronized
     fun record(nowMs: Long, event: Event, session: Long = 0, transaction: Long = 0,
-               value: Long = 0, aux: Long = 0, flags: Int = 0) {
+               value: Long = 0, aux: Long = 0, flags: Int = 0, expectedCapture: Long? = null) {
+        if (expectedCapture != null && (expectedCapture == 0L || expectedCapture != capture)) return
         if (!activeAt(nowMs)) return
         append(nowMs, event, session, transaction, value, aux, flags)
     }

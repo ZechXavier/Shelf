@@ -27,6 +27,19 @@ class ShelfDebugJournalTest {
         assertFalse(text.contains("INPUT_CLAIMED"))
     }
 
+    @Test fun delayedObservationCannotWriteIntoAReplacementRecording() {
+        val journal = ShelfDebugJournal()
+        journal.configure(1, 100, 25)
+        journal.configure(2, 101, 25)
+        journal.record(102, Event.R2_NATIVE_CONTENT, expectedCapture = 1)
+        journal.record(103, Event.R2_NATIVE_CONTENT, expectedCapture = 0)
+        journal.record(104, Event.SNAPSHOT, expectedCapture = 2)
+        val text = journal.snapshot(105)
+        assertTrue(text.contains("capture=2 active=true events=2"))
+        assertFalse(text.contains("R2_NATIVE_CONTENT"))
+        assertTrue(text.contains("SNAPSHOT"))
+    }
+
     @Test fun repeatedIdDoesNotExtendCaptureAndExpiredSnapshotRemains() {
         val journal = ShelfDebugJournal()
         journal.configure(7, 100, 25)

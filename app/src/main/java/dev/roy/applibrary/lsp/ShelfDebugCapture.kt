@@ -7,7 +7,8 @@ import java.util.concurrent.atomic.AtomicLong
 internal object ShelfDebugCapture {
     private val journal = ShelfDebugJournal()
     private val identities = AtomicLong()
-    @Volatile private var activeUntilMs = 0L
+    private class Recording(val id: Long, val deadline: Long)
+    @Volatile private var recording: Recording? = null
 
     @Volatile var onStarted: (() -> Unit)? = null
 
@@ -16,15 +17,16 @@ internal object ShelfDebugCapture {
     @Synchronized
     fun start() {
         val now = SystemClock.elapsedRealtime()
-        journal.configure(nextIdentity(), now, LIMIT_MS)
-        activeUntilMs = now + LIMIT_MS
+        val id = nextIdentity()
+        journal.configure(id, now, LIMIT_MS)
+        recording = Recording(id, now + LIMIT_MS)
         onStarted?.invoke()
     }
 
     @Synchronized
     fun stopAndSnapshot(): String {
         val now = SystemClock.elapsedRealtime()
-        activeUntilMs = 0L
+        recording = null
         journal.configure(0, now, 0)
         return journal.snapshot(now)
     }
@@ -33,15 +35,23 @@ internal object ShelfDebugCapture {
         if (isRecording()) block()
     }
 
-    fun isRecording(): Boolean {
-        val deadline = activeUntilMs
-        return deadline != 0L && SystemClock.elapsedRealtime() < deadline
+    fun currentRecordingId(): Long {
+        val active = recording ?: return 0L
+        return if (SystemClock.elapsedRealtime() < active.deadline) active.id else 0L
     }
+
+    fun isRecording(): Boolean = currentRecordingId() != 0L
 
     fun record(event: ShelfDebugJournal.Event, session: Long = 0, transaction: Long = 0,
                value: Long = 0, aux: Long = 0, flags: Int = 0) {
-        if (!isRecording()) return
-        journal.record(SystemClock.elapsedRealtime(), event, session, transaction, value, aux, flags)
+        val capture = currentRecordingId()
+        if (capture != 0L) recordForCapture(capture, event, session, transaction, value, aux, flags)
+    }
+
+    fun recordForCapture(capture: Long, event: ShelfDebugJournal.Event, session: Long = 0, transaction: Long = 0,
+                         value: Long = 0, aux: Long = 0, flags: Int = 0) {
+        journal.record(SystemClock.elapsedRealtime(), event, session, transaction, value, aux, flags,
+            expectedCapture = capture)
     }
 
     private const val LIMIT_MS = 5 * 60_000L
