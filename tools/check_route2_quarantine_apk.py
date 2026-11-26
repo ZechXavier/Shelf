@@ -48,11 +48,22 @@ def inspect(d):
                 found.append(name)
         yield found
 
+def entrypoints(archive):
+    files = archive.namelist()
+    java = 'META-INF/xposed/java_init.list'
+    if files.count(java) != 1 or archive.read(java).decode().split() != ['dev.roy.applibrary.AppLibraryModule']:
+        raise ValueError('unexpected framework entry point')
+    if set(files) & {'META-INF/xposed/native_init.list', 'assets/xposed_init', 'assets/native_init'}:
+        raise ValueError('alternate legacy or native framework entry point present')
+    dexes = [f for f in files if f.endswith('.dex')]
+    if len(dexes) != len(set(dexes)):
+        raise ValueError('ambiguous duplicate DEX entries')
+    return dexes
+
+
 def verify(apk):
     with ZipFile(apk) as archive:
-        if archive.read('META-INF/xposed/java_init.list').decode().split() != ['dev.roy.applibrary.AppLibraryModule']:
-            raise ValueError('unexpected framework entry point')
-        matches = [found for f in archive.namelist() if f.endswith('.dex') for found in inspect(archive.read(f))]
+        matches = [found for f in entrypoints(archive) for found in inspect(archive.read(f))]
         if len(matches)!=1 or sorted(matches[0]) != sorted(CALLBACKS): raise ValueError('unexpected callback declarations')
     print('OK: packaged entrypoints only check Kotlin parameters and return; no host/framework calls')
 
