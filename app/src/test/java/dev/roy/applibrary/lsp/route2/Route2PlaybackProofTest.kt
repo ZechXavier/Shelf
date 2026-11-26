@@ -29,6 +29,14 @@ class Route2PlaybackProofTest {
         assertFalse(p.committed(true, true, false, true, 1f, 0f, false))
     }
 
+    @Test fun hostOwnsCancellationOnceNativeStateStartIsDispatched() {
+        val p = Route2PlaybackProof.of(1f, 0f)!!
+        assertTrue(p.mayResetOnInterruption(false, false))
+        assertFalse(p.mayResetOnInterruption(true, false))
+        assertFalse(p.mayResetOnInterruption(true, true))
+        assertFalse(p.mayResetOnInterruption(false, true))
+    }
+
     @Test fun visualRewindIsNotStateRollback() {
         val p = Route2PlaybackProof.of(1f, 0f)!!
         assertTrue(p.cancelled(true, true, true, true, 0f, 1f, true))

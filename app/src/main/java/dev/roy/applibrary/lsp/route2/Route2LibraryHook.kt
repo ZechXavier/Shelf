@@ -57,7 +57,10 @@ internal object Route2LibraryHook {
         hook(launcher.getDeclaredMethod("onResume")) { c ->
             val r = c.proceed()
             val a = c.thisObject as? Activity
-            if (a != null && FeatureConfig.enabled) a.window.decorView.post { runCatching { get(a)?.warm() } }
+            if (a != null) {
+                FeatureConfig.bindHostContext(a)
+                if (FeatureConfig.enabled) a.window.decorView.post { runCatching { get(a)?.warm() } }
+            }
             r
         }
         hook(launcher.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)) { c ->
@@ -155,8 +158,19 @@ internal object Route2LibraryHook {
         private fun systemStart(x: Float, y: Float): Boolean {
             val decor = a.window.decorView
             val b = decor.screenVisibleRect() ?: return true
-            val i = decor.rootWindowInsets?.getInsets(WindowInsets.Type.systemGestures() or WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()) ?: return true
-            return x < b.left+i.left || x >= b.right-i.right || y < b.top+i.top || y >= b.bottom-i.bottom
+            if (x < b.left || x >= b.right || y < b.top || y >= b.bottom) return true
+            val insets = decor.rootWindowInsets ?: return true
+            val system = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val gestures = insets.getInsets(WindowInsets.Type.systemGestures())
+            val density = decor.resources.displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1f
+            // ColorOS can report a zero bottom inset while still reserving the white-bar region.
+            // Keep a conservative physical reserve while retaining side/back gesture protection.
+            val left = maxOf(system.left, gestures.left)
+            val top = maxOf(system.top, gestures.top)
+            val right = maxOf(system.right, gestures.right)
+            val bottom = maxOf(system.bottom, gestures.bottom, (48f * density).toInt())
+            return x < b.left + left || x >= b.right - right ||
+                y < b.top + top || y >= b.bottom - bottom
         }
         private fun hit(root: View, nested: Boolean = false): Boolean {
             if (!root.isShown || root.alpha <= 0f || root.screenVisibleRect()?.contains(x.toInt(),y.toInt()) != true) return false

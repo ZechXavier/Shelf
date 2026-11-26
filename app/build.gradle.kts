@@ -16,8 +16,8 @@ android {
         applicationId = "dev.roy.applibrary"
         minSdk = 35
         targetSdk = 36
-        versionCode = when { route2LibraryBuild -> 15; route2ProbeBuild -> 14; else -> 13 }
-        versionName = when { route2LibraryBuild -> "1.5.0-route2-entry.1"; route2ProbeBuild -> "1.5.0-route2-probe.1"; else -> "1.5.0-interaction-debug.1" }
+        versionCode = when { route2LibraryBuild -> 17; route2ProbeBuild -> 14; else -> 13 }
+        versionName = when { route2LibraryBuild -> "1.5.0-route2-entry.3"; route2ProbeBuild -> "1.5.0-route2-probe.1"; else -> "1.5.0-interaction-debug.1" }
         buildConfigField("boolean", "ROUTE2_LIBRARY_BUILD", route2LibraryBuild.toString())
         buildConfigField("boolean", "ROUTE2_OBSERVE_ONLY", route2ProbeBuild.toString())
         buildConfigField("long", "APP_BUILD_TIMESTAMP", "${System.currentTimeMillis()}L")

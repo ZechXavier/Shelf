@@ -61,6 +61,7 @@ internal object Route2Observer {
             val result = chain.proceed()
             val a = chain.thisObject as? Activity
             if (a != null && Looper.myLooper() === Looper.getMainLooper()) {
+                FeatureConfig.bindHostContext(a)
                 if (window.get() !== a) {
                     window = WeakReference(a)
                     initial = emptyList()

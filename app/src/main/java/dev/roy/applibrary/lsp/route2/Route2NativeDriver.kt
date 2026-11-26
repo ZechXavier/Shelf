@@ -156,7 +156,15 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
         override fun abort() {
             check(Looper.myLooper() === Looper.getMainLooper())
             if (!live() || phase == Phase.Closing) return
-            val beforeStart = phase == Phase.Preview && !rootStarted
+            // Once native state start is dispatched, only the host's own transition owner may
+            // cancel or replace this playback. Activity pause often means Quickstep is taking
+            // over for Home/overview. Resetting here recursively emits StateManager end/cancel
+            // callbacks and can strand the system Home gesture in the Launcher.
+            if (!proof.mayResetOnInterruption(phase == Phase.Committing, rootStarted)) {
+                finish(Outcome.Uncertain)
+                return
+            }
+            val beforeStart = true
             phase = Phase.Closing
             val restored = runCatching {
                 if (!owned() || rootEnded) return@runCatching false
@@ -175,6 +183,12 @@ internal class Route2NativeDriver private constructor(private val a: Activity, p
         fun fail() {
             if (!live()) return
             if (phase == Phase.Closing) { finish(Outcome.Uncertain); return }
+            // A partially-dispatched/started target cannot be rolled back by Shelf. Let the
+            // native StateManager or Quickstep owner finish/re-target its own playback.
+            if (!proof.mayResetOnInterruption(phase == Phase.Committing, rootStarted)) {
+                finish(Outcome.Uncertain)
+                return
+            }
             // Factory can fail part-way; if it did not return a verifiable identity, never touch
             // manager.getTarget()/the latest animator. Disable this driver for the window instead.
             phase = Phase.Closing

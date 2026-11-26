@@ -5,6 +5,11 @@ import kotlin.math.abs
 /** Native playback is source->target even when vertical progress *decreases*. The two coordinates
  * must not be interchanged. This class verifies evidence; it never assigns a Launcher state. */
 internal class Route2PlaybackProof private constructor(val source: Float, val destination: Float) {
+    /** Shelf may reset only its own not-yet-started preview. After dispatchOnStart the native
+     * StateManager/Quickstep pipeline owns cancellation and destination recovery. */
+    fun mayResetOnInterruption(stateStartDispatched: Boolean, rootStarted: Boolean): Boolean =
+        !stateStartDispatched && !rootStarted
+
     fun committed(rootStarted: Boolean, rootEnded: Boolean, rootCancelled: Boolean,
                   nativeStableAtDestination: Boolean, playerFraction: Float, nativeProgress: Float,
                   surfaceMatches: Boolean): Boolean =
