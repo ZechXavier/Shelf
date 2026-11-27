@@ -35,6 +35,18 @@ class Route2ObservationQueueTest {
         assertTrue(samples.isEmpty())
     }
 
+    @Test fun thrownPostDoesNotWedgeLaterObservations() {
+        var fail = true
+        val another = Route2ObservationQueue({
+            if (fail) throw IllegalStateException("handler closed")
+            posts.addLast(it); true
+        }, { active }) { id, bits -> samples.add(id to bits) }
+        assertTrue(runCatching { another.request(1) }.isFailure)
+        fail = false
+        another.request(2); runPosted()
+        assertEquals(listOf(8L to 2), samples)
+    }
+
     @Test fun rejectedPostDoesNotPermanentlyBlockSampling() {
         var accepted = false
         val another = Route2ObservationQueue({ if (accepted) posts.addLast(it); accepted }, { active }) { id, bits -> samples.add(id to bits) }

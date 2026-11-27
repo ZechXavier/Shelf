@@ -20,7 +20,12 @@ internal class Route2ObservationQueue(
         }
         val next = Pending(epoch, reasonBit)
         pending = next
-        if (!post(Runnable { run(next) }) && pending === next) pending = null
+        try {
+            if (!post(Runnable { run(next) }) && pending === next) pending = null
+        } catch (failure: Throwable) {
+            if (pending === next) pending = null
+            throw failure
+        }
     }
 
     private fun run(work: Pending) {
