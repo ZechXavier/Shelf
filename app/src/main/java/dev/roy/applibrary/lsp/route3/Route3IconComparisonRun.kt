@@ -70,12 +70,15 @@ internal class Route3IconComparisonRun private constructor(
             checkMain()
             val evidence = host.read() ?: return null
             if (!scope.valid() || !permit.availableFor(evidence.window, scope.display)) return null
-            val relay = Route3WorkspaceBindRead.bindForLab(activity, host, scope, app, readScope) ?: return null
+            val framework = Route3WindowAppearanceFence.open(activity, evidence.window) ?: return null
+            val external = Route3AppearanceFence(scope, readScope)
+            val current = { scope.takeIf { framework.current() && external.current() && framework.current() } }
+            val relay = Route3WorkspaceBindRead.bindForLab(activity, host, scope, app, current) ?: return null
             if (!permit.availableFor(evidence.window, scope.display)) {
                 relay.retire()
                 return null
             }
-            return Route3IconComparisonRun(activity, host, permit, evidence.window, scope, relay, readScope)
+            return Route3IconComparisonRun(activity, host, permit, evidence.window, scope, relay, current)
         }
 
         private fun checkMain() = check(Looper.myLooper() === Looper.getMainLooper())

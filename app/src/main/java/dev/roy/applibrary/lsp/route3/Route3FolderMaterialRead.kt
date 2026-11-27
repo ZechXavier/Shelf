@@ -12,7 +12,18 @@ internal object Route3FolderMaterialRead {
 
     /** This is still a translucent asset, not a full material. A compositor needs separate proof
      * of the same backdrop and geometry before assigning it as the visible Shelf background. */
-    class Material internal constructor(val background: GradientDrawable, val iconPx: Int, val insetPx: Int)
+    class Material internal constructor(private var background: GradientDrawable?, val iconPx: Int, val insetPx: Int,
+                                        private val current: () -> Boolean) {
+        fun isCurrent(): Boolean = Looper.myLooper() === Looper.getMainLooper() && current()
+
+        /** One owned asset, still subject to backdrop/crop verification by the lab compositor. */
+        fun takeBackground(): GradientDrawable? {
+            if (Looper.myLooper() !== Looper.getMainLooper()) return null
+            val owned = background ?: return null
+            background = null
+            return owned.takeIf { isCurrent() }
+        }
+    }
 
     fun read(activity: Activity, host: Route3StandardHostRead,
              observation: Route3FolderMaterialChoice.Observation,
@@ -27,6 +38,11 @@ internal object Route3FolderMaterialRead {
             val asset = Route3FolderMaterialChoice.choose(observation, appearance) ?: return null
             if (before.window !== appearance.window || decor.windowToken !== before.window || decor !== before.workspace.rootView ||
                 resources.displayMetrics.densityDpi != appearance.densityDpi) return null
+            val framework = Route3WindowAppearanceFence.open(activity, before.window) ?: return null
+            val external = Route3AppearanceFence(appearance) {
+                if (currentAppearance()?.let(appearance::matches) == true) appearance else null
+            }
+            fun current() = framework.current() && external.current() && framework.current()
 
             fun id(name: String, type: String): Int {
                 val value = resources.getIdentifier(name, type, PACKAGE)
@@ -45,11 +61,9 @@ internal object Route3FolderMaterialRead {
             if (shape !== copy || shape.callback != null || shape.shape != GradientDrawable.RECTANGLE ||
                 shape.colors != null || shape.color?.isStateful != false || shape.color?.defaultColor != expectedColor ||
                 abs(shape.cornerRadius - radiusPx) > 0.02f) return null
-            val afterAppearance = currentAppearance() ?: return null
             val after = host.read() ?: return null
-            if (!appearance.matches(afterAppearance) || !before.sameOwnerAndSequence(after) || decor !== activity.window.decorView ||
-                decor.windowToken !== before.window || resources.displayMetrics.densityDpi != appearance.densityDpi) return null
-            Material(shape, iconPx, insetPx)
+            if (!before.sameOwnerAndSequence(after) || !current()) return null
+            Material(shape, iconPx, insetPx, ::current)
         } catch (_: Exception) { null } catch (_: LinkageError) { null }
     }
 }
