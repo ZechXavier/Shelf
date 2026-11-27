@@ -7,7 +7,7 @@ from zipfile import ZipFile
 import struct, sys, hashlib
 
 
-def declarations(data):
+def declarations(data, *, typed_fields=False):
     def unpack(fmt, off): return struct.unpack_from('<'+fmt, data, off)
     def word(off): return unpack('I', off)[0]
     def uleb(off):
@@ -25,7 +25,8 @@ def declarations(data):
         _,ret,p=unpack('III',po+12*i); params=[] if not p else [typ[unpack('H',p+4+2*j)[0]] for j in range(word(p))]
         proto.append('('+''.join(params)+')'+typ[ret])
     meth=[(strings[name],proto[sig]) for _,sig,name in (unpack('HHI',mo+8*i) for i in range(nm))]
-    fields=[strings[unpack('HHI',fo+8*i)[2]] for i in range(nf)]
+    fields=[(strings[name],typ[field_type]) if typed_fields else strings[name]
+            for _,field_type,name in (unpack('HHI',fo+8*i) for i in range(nf))]
     for i in range(nc):
         t,_,sup,_,_,_,p,_=unpack('8I',co+32*i); methods={}; fs={}
         if p:
