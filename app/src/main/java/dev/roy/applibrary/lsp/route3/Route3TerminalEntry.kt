@@ -19,8 +19,9 @@ internal class Route3TerminalEntry(
         fun at(deadline: Long, expire: () -> Unit): CancelAlarm?
     }
 
-    private class Pending(val token: Route3Session.Token, val source: TerminalGesture.Eligibility,
-                          val started: Long, val deadline: Long) {
+    private class Pending(val handoff: Route3TerminalHandoff, val started: Long, val deadline: Long) {
+        val token get() = handoff.token
+        val source get() = handoff.eligibility
         var alarm: CancelAlarm? = null
         fun acceptsTime(now: Long) = now >= started && now < deadline
     }
@@ -34,7 +35,8 @@ internal class Route3TerminalEntry(
     var lastFailure: Throwable? = null
         private set
 
-    val pendingToken: Route3Session.Token? get() = pending?.token?.takeIf { session.token === it }
+    val pendingHandoff: Route3TerminalHandoff? get() = pending?.takeIf { session.token === it.token }?.handoff
+    val pendingToken: Route3Session.Token? get() = pendingHandoff?.token
 
     /** Call with a primitive snapshot of the real input. Never call eligibility or Shelf code
      * before original returns normally. Preserve the original value even when Shelf fails. */
@@ -76,7 +78,8 @@ internal class Route3TerminalEntry(
                 val ticket = session.authorizeEntry(source.window) ?: return@optional
                 val token = session.begin(source.window, ticket, hostIdle = true) ?: return@optional
                 if (closed || serial != observed) session.cancel(token) else {
-                    arm(Pending(token, source, started, started + handoffWindowMs))
+                    val handoff = Route3TerminalHandoff(token, source, Route3TerminalHandoff.StreamEnd.fromUp(sample))
+                    arm(Pending(handoff, started, started + handoffWindowMs))
                     if (closed || serial != observed) cancelPending()
                 }
             }
@@ -86,10 +89,18 @@ internal class Route3TerminalEntry(
 
     /** Layout and terminal handoff are separate. A synchronous commit must complete before the
      * deadline; the alarm is a cleanup trigger, not a substitute for checking the clock. */
-    fun commitPrepared(token: Route3Session.Token, inputHandoffVerified: Boolean,
+    fun commitPrepared(observation: Route3TerminalHandoff.Observation,
                        ready: () -> Boolean = { true }, eligibility: () -> TerminalGesture.Eligibility?): Boolean {
-        val request = pending?.takeIf { it.token === token } ?: return false
-        if (!inputHandoffVerified || closed || processing || session.phase != Route3Session.Phase.Preview || session.token !== token) return false
+        val request = pending?.takeIf { it.handoff === observation.request } ?: return false
+        val token = request.token
+        if (closed || processing || session.phase != Route3Session.Phase.Preview || session.token !== token) return false
+        // An unrelated result cannot cancel or complete this gesture. A matching native owner
+        // reporting takeover/cancellation does cancel immediately, without waiting for layout.
+        if (!request.handoff.identifies(observation)) return false
+        if (observation.outcome != Route3TerminalHandoff.Outcome.ReleasedToWorkspace) {
+            if (observation.outcome != Route3TerminalHandoff.Outcome.Unknown) cancelPending()
+            return false
+        }
         val observed = serial
         processing = true
         try {

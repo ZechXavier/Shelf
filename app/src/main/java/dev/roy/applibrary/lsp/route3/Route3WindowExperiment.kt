@@ -21,7 +21,8 @@ internal class Route3WindowExperiment private constructor(
     private val launch: Route3AppLaunch<CatalogAppKey>?,
     private val nativeImeAbsent: () -> Boolean,
 ) {
-    val pendingToken: Route3Session.Token? get() = input.pendingToken
+    val pendingHandoff: Route3TerminalHandoff? get() = input.pendingHandoff
+    val pendingToken: Route3Session.Token? get() = pendingHandoff?.token
     val phase: Route3Session.Phase get() = pageHost.session.phase
 
     fun dispatch(event: MotionEvent, original: () -> Boolean): Boolean {
@@ -35,10 +36,11 @@ internal class Route3WindowExperiment private constructor(
 
     /** Actual host input handoff proof is supplied by the operator/integration. Layout readiness is
      * measured separately. No callback automatically retries or treats readiness as presentation. */
-    fun confirm(token: Route3Session.Token, inputHandoffVerified: Boolean): Boolean {
+    fun confirm(observation: Route3TerminalHandoff.Observation): Boolean {
         checkMain()
-        if (!stillArmed() || !inputHandoffVerified || input.pendingToken !== token) return false
-        return guarded(false) { input.commitPrepared(token, true) { stillArmed() && pageHost.ready(token) } }
+        val request = observation.request
+        if (!stillArmed() || input.pendingHandoff !== request) return false
+        return guarded(false) { input.commitPrepared(observation) { stillArmed() && pageHost.ready(request.token) } }
     }
 
     /** Only an original current page click may call this. An active OEM overlay/IME means the

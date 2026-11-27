@@ -2,6 +2,8 @@ package dev.roy.applibrary.lsp.route3
 
 import dev.roy.applibrary.lsp.common.TerminalGesture
 import dev.roy.applibrary.lsp.common.TerminalGesture.Action
+import dev.roy.applibrary.lsp.route3.Route3TerminalHandoff.Observation
+import dev.roy.applibrary.lsp.route3.Route3TerminalHandoff.Outcome
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -64,7 +66,10 @@ class Route3TerminalEntryTest {
             return entry.dispatch(sample, { stamp }) { events += "native:$action"; original() }
         }
         fun swipe(down: Long = 100L) = listOf(event(Action.Down, down), event(Action.Move, down), event(Action.Up, down))
-        fun confirm(token: Route3Session.Token, ready: Boolean = true) = entry.commitPrepared(token, ready) { stamp }
+        fun evidence(request: Route3TerminalHandoff, outcome: Outcome = Outcome.ReleasedToWorkspace) =
+            Observation(request, request.terminal, request.eligibility, outcome)
+        fun confirm(request: Route3TerminalHandoff, outcome: Outcome = Outcome.ReleasedToWorkspace) =
+            entry.commitPrepared(evidence(request, outcome)) { stamp }
         fun home() = assertTrue(session.onFirstHomePresented(window))
     }
 
@@ -79,14 +84,49 @@ class Route3TerminalEntryTest {
         val f = Fixture(); f.home()
         f.event(Action.Down); f.event(Action.Move)
         assertTrue(f.event(Action.Up) { true })
-        val token = requireNotNull(f.entry.pendingToken)
+        val request = requireNotNull(f.entry.pendingHandoff)
         assertEquals(listOf("native:Down", "native:Move", "native:Up", "prepare"), f.events)
-        assertFalse(f.confirm(token, ready = false))
+        assertFalse(f.confirm(request, Outcome.Unknown))
         assertEquals(Route3Session.Phase.Preview, f.session.phase)
-        assertTrue(f.confirm(token))
+        assertTrue(f.confirm(request))
         assertEquals(Route3Session.Phase.Visible, f.session.phase)
         assertNull(f.entry.pendingToken)
-        assertFalse(f.confirm(token))
+        assertFalse(f.confirm(request))
+    }
+
+    @Test fun unrelatedTerminalOrOwnerCannotConfirmOrRevokeTheCurrentRequest() {
+        val f = Fixture(); f.home(); f.swipe()
+        val request = requireNotNull(f.entry.pendingHandoff)
+        val other = Route3TerminalHandoff(request.token, request.eligibility, request.terminal)
+        val terminal = request.terminal
+        val owner = request.eligibility
+        val invalid = listOf(
+            f.evidence(other),
+            Observation(request, terminal.copy(upAt = terminal.upAt + 1), owner, Outcome.ReleasedToWorkspace),
+            Observation(request, terminal.copy(device = terminal.device + 1), owner, Outcome.NativeTakeover),
+            Observation(request, terminal.copy(source = terminal.source + 1), owner, Outcome.ReleasedToWorkspace),
+            Observation(request, terminal.copy(pointer = terminal.pointer + 1), owner, Outcome.ReleasedToWorkspace),
+            Observation(request, terminal, owner.copy(window = Any()), Outcome.ReleasedToWorkspace),
+            Observation(request, terminal, owner.copy(host = Any()), Outcome.ReleasedToWorkspace),
+            Observation(request, terminal, owner.copy(sequence = owner.sequence + 1), Outcome.ReleasedToWorkspace),
+        )
+        for (observation in invalid) {
+            assertFalse(f.entry.commitPrepared(observation, { error("unrelated layout read") }) { error("unrelated host read") })
+            assertSame(request, f.entry.pendingHandoff)
+        }
+        assertTrue(f.confirm(request))
+        assertFalse(f.confirm(request))
+    }
+
+    @Test fun matchingNativeCancelOrTakeoverRevokesWithoutWaitingForLayout() {
+        for (outcome in listOf(Outcome.NativeTakeover, Outcome.Cancelled)) {
+            val f = Fixture(); f.home(); f.swipe()
+            val request = requireNotNull(f.entry.pendingHandoff)
+            assertFalse(f.entry.commitPrepared(f.evidence(request, outcome), { error("layout read on refusal") }) { f.stamp })
+            assertNull(f.entry.pendingHandoff)
+            assertNull(f.alarm)
+            assertEquals(listOf("cancel", "release:Cancelled"), f.events.takeLast(2))
+        }
     }
 
     @Test fun nativeCancelAndWindowReplacementCannotIssueARequest() {
@@ -99,9 +139,9 @@ class Route3TerminalEntryTest {
 
     @Test fun supersededNativeNavigationAfterTerminalCannotCommitOldPreview() {
         val f = Fixture(); f.home(); f.swipe()
-        val token = requireNotNull(f.entry.pendingToken)
+        val request = requireNotNull(f.entry.pendingHandoff)
         f.stamp = f.stamp?.copy(sequence = 10L)
-        assertFalse(f.confirm(token))
+        assertFalse(f.confirm(request))
         assertFalse("preview" in f.events)
         assertFalse("commit" in f.events)
         assertEquals(listOf("cancel", "release:Cancelled"), f.events.takeLast(2))
@@ -109,9 +149,9 @@ class Route3TerminalEntryTest {
 
     @Test fun hostChangeDuringPreviewIsRecheckedBeforeCommit() {
         val f = Fixture(); f.home(); f.swipe()
-        val token = requireNotNull(f.entry.pendingToken)
+        val request = requireNotNull(f.entry.pendingHandoff)
         f.previewExtra = { f.stamp = null }
-        assertFalse(f.confirm(token))
+        assertFalse(f.confirm(request))
         assertTrue("preview" in f.events)
         assertFalse("commit" in f.events)
         assertNull(f.session.token)
@@ -129,9 +169,9 @@ class Route3TerminalEntryTest {
 
     @Test fun reentrantNativeDeliveryDuringSynchronousCommitCannotLeavePageVisible() {
         val f = Fixture(); f.home(); f.swipe()
-        val token = requireNotNull(f.entry.pendingToken)
+        val request = requireNotNull(f.entry.pendingHandoff)
         f.commitExtra = { f.event(Action.Down, 200L) }
-        assertFalse(f.confirm(token))
+        assertFalse(f.confirm(request))
         assertNull(f.session.token)
         assertEquals("release:Cancelled", f.events.last())
     }
@@ -147,13 +187,13 @@ class Route3TerminalEntryTest {
 
     @Test fun unconfirmedPreviewExpiresOnceWithoutRepeatingNativeInput() {
         val f = Fixture(); f.home(); f.swipe()
-        val token = requireNotNull(f.entry.pendingToken)
+        val request = requireNotNull(f.entry.pendingHandoff)
         assertEquals(1_750L, f.deadline)
         val queued = requireNotNull(f.alarm)
         f.now = 1_750L
         queued(); queued()
         assertNull(f.entry.pendingToken)
-        assertFalse(f.confirm(token))
+        assertFalse(f.confirm(request))
         assertEquals(1, f.cancellations)
         assertEquals(3, f.events.count { it.startsWith("native:") })
         assertEquals(listOf("cancel", "release:Cancelled"), f.events.takeLast(2))
@@ -161,12 +201,12 @@ class Route3TerminalEntryTest {
 
     @Test fun delayedAlarmDoesNotExtendConfirmationAndLayoutCanWaitWithinDeadline() {
         val f = Fixture(); f.home(); f.swipe()
-        val token = requireNotNull(f.entry.pendingToken)
+        val request = requireNotNull(f.entry.pendingHandoff)
         f.now = 1_749L
-        assertFalse(f.entry.commitPrepared(token, true, { false }) { f.stamp })
-        assertSame(token, f.entry.pendingToken)
+        assertFalse(f.entry.commitPrepared(f.evidence(request), { false }) { f.stamp })
+        assertSame(request, f.entry.pendingHandoff)
         f.now++
-        assertFalse(f.entry.commitPrepared(token, true, { error("expired layout read") }) { f.stamp })
+        assertFalse(f.entry.commitPrepared(f.evidence(request), { error("expired layout read") }) { f.stamp })
         assertNull(f.session.token)
         assertNull(f.alarm)
         assertFalse("commit" in f.events)
@@ -174,9 +214,9 @@ class Route3TerminalEntryTest {
 
     @Test fun commitThatRunsPastTheDeadlineCannotLeavePageVisible() {
         val f = Fixture(); f.home(); f.swipe()
-        val token = requireNotNull(f.entry.pendingToken)
+        val request = requireNotNull(f.entry.pendingHandoff)
         f.commitExtra = { f.now = 1_750L }
-        assertFalse(f.confirm(token))
+        assertFalse(f.confirm(request))
         assertNull(f.session.token)
         assertNull(f.alarm)
         assertEquals("release:Cancelled", f.events.last())
@@ -184,12 +224,12 @@ class Route3TerminalEntryTest {
 
     @Test fun successfulCommitClearsAlarmAndLateDeliveryDoesNotCloseIt() {
         val f = Fixture(); f.home(); f.swipe()
-        val token = requireNotNull(f.entry.pendingToken)
+        val request = requireNotNull(f.entry.pendingHandoff)
         val oldCallback = requireNotNull(f.alarm)
-        assertTrue(f.confirm(token))
+        assertTrue(f.confirm(request))
         f.now = 1_751L
         oldCallback()
-        assertSame(token, f.session.token)
+        assertSame(request.token, f.session.token)
         assertEquals(Route3Session.Phase.Visible, f.session.phase)
         assertEquals(1, f.cancellations)
     }

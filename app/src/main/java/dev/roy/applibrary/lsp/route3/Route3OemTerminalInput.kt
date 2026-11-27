@@ -32,7 +32,7 @@ internal class Route3OemTerminalInput private constructor(
             })
     }
 
-    val pendingToken: Route3Session.Token? get() = observer.pendingToken
+    val pendingHandoff: Route3TerminalHandoff? get() = observer.pendingHandoff
 
     fun dispatch(event: MotionEvent, original: () -> Boolean): Boolean {
         if (Looper.myLooper() !== Looper.getMainLooper()) return original()
@@ -48,9 +48,9 @@ internal class Route3OemTerminalInput private constructor(
         return observer.dispatch(sample, { evidence(sample?.takeIf { it.action == TerminalGesture.Action.Down }) }, original)
     }
 
-    fun commitPrepared(token: Route3Session.Token, inputHandoffVerified: Boolean, ready: () -> Boolean): Boolean {
+    fun commitPrepared(observation: Route3TerminalHandoff.Observation, ready: () -> Boolean): Boolean {
         checkMain()
-        return observer.commitPrepared(token, inputHandoffVerified, ready) { evidence() }
+        return observer.commitPrepared(observation, ready) { evidence() }
     }
 
     private fun evidence(down: TerminalGesture.Sample? = null): TerminalGesture.Eligibility? {
