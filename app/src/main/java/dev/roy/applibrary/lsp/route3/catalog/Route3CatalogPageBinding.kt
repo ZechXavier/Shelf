@@ -20,9 +20,8 @@ import dev.roy.applibrary.lsp.route3.ui.Route3InsetPolicy
 import dev.roy.applibrary.lsp.route3.ui.Route3NativeColors
 import dev.roy.applibrary.lsp.route3.ui.Route3UiApp
 
-/** One explicit, mounted page's directory binding. The supplied factory registers no launcher
- * hooks. It must use a UI-serial callback dispatcher and hold no Activity. No construction or
- * data query should happen during launcher startup; the owner decides when to create/close it. */
+/** One Shelf page's directory binding. Creating the inert page does not register a listener or
+ * query applications. Only a committed page can schedule activation on its own UI handler. */
 internal class Route3CatalogPageBinding(
     context: Context,
     private val currentProfile: UserHandle,
@@ -50,7 +49,8 @@ internal class Route3CatalogPageBinding(
 
     private var repository: CatalogRepository? = null
     private var accepted: CatalogSnapshot? = null
-    private var starting = false
+    private val runtime = Route3CatalogRuntime(context)
+    private var activationScheduled = false
     private var closed = false
     private class IconScope(val snapshot: CatalogSnapshot, val keys: Set<CatalogAppKey>)
     private var iconScope: IconScope? = null
@@ -80,33 +80,43 @@ internal class Route3CatalogPageBinding(
         }
     }, icons ?: platformIcons, insetPolicy, nativeColors)
 
-    /** The binding acquires the repository only here. A synchronous notification during factory
-     * creation can be dropped: snapshot covers it after the repository has been installed. */
-    fun connect(factory: (CatalogSnapshotListener) -> CatalogRepository): Boolean {
+    override fun onCommitted(isCurrent: () -> Boolean) {
         checkMain()
-        if (closed || starting || repository != null) return false
-        starting = true
+        if (closed || activationScheduled || !isCurrent()) return
+        activationScheduled = true
+        page.submit(Route3ContentData.Refreshing(labels.reading))
+        if (closed || !isCurrent()) return
+        if (!runtime.post { connect(isCurrent) } && !closed && isCurrent()) {
+            page.submit(Route3ContentData.Unavailable(labels.unavailable))
+        }
+    }
+
+    private fun connect(isCurrent: () -> Boolean) {
+        checkMain()
+        fun canOpen() = !closed && page.isAttachedToWindow && page.hasWindowFocus() && isCurrent()
+        if (!canOpen() || repository != null) return
         try {
-            page.submit(Route3ContentData.Refreshing(labels.reading))
-            if (closed) return false
-            val acquired = factory(CatalogSnapshotListener(::applySnapshot))
-            if (closed) {
+            val acquired = runtime.open(CatalogSnapshotListener(::applySnapshot))
+            if (!canOpen()) {
                 acquired.close()
-                return false
+                return
             }
             repository = acquired
             applySnapshot(acquired.snapshot)
-            return !closed
         } catch (_: Exception) {
-            accepted = null
-            iconScope = null
-            repository?.close()
-            repository = null
-            if (!closed) page.submit(Route3ContentData.Unavailable(labels.unavailable))
-            return false
-        } finally {
-            starting = false
+            catalogUnavailable(isCurrent)
+        } catch (_: LinkageError) {
+            catalogUnavailable(isCurrent)
         }
+    }
+
+    private fun catalogUnavailable(isCurrent: () -> Boolean) {
+        val old = repository
+        repository = null
+        accepted = null
+        iconScope = null
+        try { old?.close() } finally { runtime.close() }
+        if (!closed && isCurrent()) page.submit(Route3ContentData.Unavailable(labels.unavailable))
     }
 
     private fun applySnapshot(snapshot: CatalogSnapshot) {
@@ -152,7 +162,9 @@ internal class Route3CatalogPageBinding(
         iconScope = null
         onPress = null
         try { old?.close() } finally {
-            try { page.dispose() } finally { platformIcons?.close() }
+            try { runtime.close() } finally {
+                try { page.dispose() } finally { platformIcons?.close() }
+            }
         }
     }
 

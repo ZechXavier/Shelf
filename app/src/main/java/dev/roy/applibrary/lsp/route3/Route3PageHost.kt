@@ -8,6 +8,8 @@ internal class Route3PageHost<V : Any, T : Any>(
     interface Page<V> {
         val view: V
         fun handleBack(): Route3Session.Navigation
+        /** Optional content acquisition, only after this exact surface commits. */
+        fun onCommitted(isCurrent: () -> Boolean) = Unit
         fun dispose()
     }
 
@@ -33,8 +35,11 @@ internal class Route3PageHost<V : Any, T : Any>(
             check(port.preview(requireNotNull(owned(token)?.ticket), progress)) { "Shelf preview invalidated" }
         }
         override fun commit(token: Route3Session.Token) {
-            val ticket = requireNotNull(owned(token)?.ticket)
+            val prepared = requireNotNull(owned(token))
+            val ticket = requireNotNull(prepared.ticket)
             session.onCommitted(token, port.commitAfterHandoff(ticket))
+            fun currentCommit() = session.token === token && session.phase == Route3Session.Phase.Visible && owned(token) === prepared
+            if (currentCommit()) prepared.page.onCommitted(::currentCommit)
         }
         // No independent asynchronous work is started here. Page.dispose cancels its own work.
         override fun cancel(token: Route3Session.Token) = Unit

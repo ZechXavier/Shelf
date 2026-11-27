@@ -13,6 +13,8 @@ class Route3PageHostTest {
         var create: () -> Unit = {}
         var layout = true
         var commits = true
+        var beforeCommitResult: () -> Unit = {}
+        val activations = ArrayList<() -> Boolean>()
         var removed = true
         var back = Route3Session.Navigation.Native
         var afterInteractive: () -> Unit = {}
@@ -22,7 +24,9 @@ class Route3PageHostTest {
             override fun ready(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); afterReady(); return layout }
             override fun interactive(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); afterInteractive(); return layout }
             override fun preview(ticket: Any, fraction: Float): Boolean { assertSame(this@Fixture.ticket, ticket); events += "preview:$fraction"; return true }
-            override fun commitAfterHandoff(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); events += "commit"; return commits }
+            override fun commitAfterHandoff(ticket: Any): Boolean {
+                assertSame(this@Fixture.ticket, ticket); events += "commit"; beforeCommitResult(); return commits
+            }
             override fun unmount(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); events += "unmount"; return removed }
             override fun dispose() { events += "dispose-slot" }
         }
@@ -31,6 +35,7 @@ class Route3PageHostTest {
             object : Route3PageHost.Page<Any> {
                 override val view = this@Fixture.view
                 override fun handleBack(): Route3Session.Navigation { events += "back:$back"; return back }
+                override fun onCommitted(isCurrent: () -> Boolean) { activations += isCurrent }
                 override fun dispose() { events += "dispose-page" }
             }
         }
@@ -78,6 +83,35 @@ class Route3PageHostTest {
         assertFalse(commit.session.commit(token))
         assertEquals(Route3Session.Phase.Idle, commit.session.phase)
         assertEquals(listOf("unmount", "dispose-page"), commit.events.takeLast(2))
+    }
+
+    @Test fun contentActivationOnlyFollowsSuccessfulCommitAndCannotOutliveIt() {
+        val f = Fixture(); val token = requireNotNull(f.begin())
+        assertTrue(f.host.ready(token)); assertTrue(f.session.preview(token, 1f))
+        assertTrue(f.activations.isEmpty())
+        assertTrue(f.session.commit(token))
+        val queued = f.activations.single()
+        assertTrue(queued())
+        assertFalse(f.session.commit(token))
+        assertEquals(1, f.activations.size)
+        f.session.revokeEntry(token)
+        assertFalse(queued())
+        val fresh = requireNotNull(f.begin())
+        assertTrue(f.session.commit(fresh))
+        assertFalse(queued())
+        assertEquals(2, f.activations.size)
+        assertTrue(f.activations[1].invoke())
+    }
+
+    @Test fun refusedCommitOrSynchronousPauseNeverStartsContentAcquisition() {
+        for (pause in listOf(false, true)) {
+            val f = Fixture(); val token = requireNotNull(f.begin())
+            f.commits = pause
+            if (pause) f.beforeCommitResult = { f.session.onPause() }
+            assertFalse(f.session.commit(token))
+            assertTrue(f.activations.isEmpty())
+            assertTrue(f.events.contains("dispose-page"))
+        }
     }
 
     @Test fun layoutReadCannotResurrectWithdrawnTicket() {

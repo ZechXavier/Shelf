@@ -2,10 +2,13 @@ package dev.roy.applibrary.lsp.route3
 
 import android.app.Activity
 import android.os.Looper
+import android.os.Process
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import dev.roy.applibrary.lsp.route3.catalog.CatalogAppKey
+import dev.roy.applibrary.lsp.route3.catalog.Route3CatalogPageBinding
+import dev.roy.applibrary.lsp.route3.ui.Route3ContentStrings
 import dev.roy.applibrary.lsp.route3.ui.Route3NativeColors
 
 /** Uninstalled composition for one externally verified, explicitly armed lab window. Caller must
@@ -89,6 +92,25 @@ internal class Route3WindowExperiment private constructor(
     }
 
     companion object {
+        /** Compose real directory content only in the unregistered lab seam. Strings must come
+         * from Shelf resources; supplying no verified launch port leaves app clicks inert. */
+        fun armCatalogForLab(
+            activity: Activity,
+            permit: Route3LabArm.Permit,
+            strings: Route3ContentStrings,
+            labels: Route3CatalogPageBinding.Labels,
+            verifiedLaunchPort: Route3AppLaunch.Port<CatalogAppKey>? = null,
+        ): Route3WindowExperiment? {
+            var experiment: Route3WindowExperiment? = null
+            experiment = armForLab(activity, permit, verifiedLaunchPort) { token, colors ->
+                Route3CatalogPageBinding(activity, Process.myUserHandle(), strings, labels,
+                    nativeColors = colors, onPress = if (verifiedLaunchPort == null) null else { tap, _ ->
+                        experiment?.requestLaunch(token, tap)
+                    })
+            }
+            return experiment
+        }
+
         /** Only a correlated external Home observation can supply a permit. Successful arming
          * allocates no page, package data, touch hook, or OEM listener. */
         // Supply a launch port only after its per-app OEM policy is verified. The public Android
