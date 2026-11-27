@@ -68,9 +68,12 @@ internal class Route3Session(private val window: Any, private val host: Host) {
     /** Fresh identity issued by the caller for an explicit user entry, not a lifecycle callback.
      * It is consumed once whether preparation succeeds or fails. */
     fun authorizeEntry(observedWindow: Any): Authorization? {
-        if (observedWindow !== window || !enabled || !firstHomeReady || internalPhase != Phase.Idle || inHost || draining) return null
+        if (!canAuthorizeEntry(observedWindow)) return null
         return Authorization().also { authorization = it }
     }
+
+    fun canAuthorizeEntry(observedWindow: Any): Boolean = observedWindow === window && enabled && firstHomeReady &&
+        internalPhase == Phase.Idle && !inHost && !draining
 
     /** Non-null means Shelf prepared the request; it does not imply input was claimed or visible.
      * Adapter must claim input only after onPrepared succeeds and native handoff is established. */
@@ -112,6 +115,14 @@ internal class Route3Session(private val window: Any, private val host: Host) {
 
     fun cancel(token: Token): Boolean {
         if (current !== token || internalPhase !in setOf(Phase.Preparing, Phase.Preview, Phase.Committing)) return false
+        finish(ReleaseReason.Cancelled)
+        return true
+    }
+
+    /** A coordinator may revoke its exact entry even if a synchronous host callback already
+     * reported the surface committed. This releases Shelf effects only. */
+    fun revokeEntry(token: Token): Boolean {
+        if (current !== token) return false
         finish(ReleaseReason.Cancelled)
         return true
     }

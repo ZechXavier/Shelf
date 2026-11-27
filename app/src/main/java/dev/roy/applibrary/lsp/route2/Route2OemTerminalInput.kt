@@ -1,5 +1,7 @@
 package dev.roy.applibrary.lsp.route2
 
+import dev.roy.applibrary.lsp.common.TerminalGesture
+
 import android.app.Activity
 import android.appwidget.AppWidgetHostView
 import android.os.Handler
@@ -24,7 +26,7 @@ internal class Route2OemTerminalInput private constructor(
     private val workspace = api.workspace.invoke(a) as ViewGroup
     private val config = ViewConfiguration.get(a)
     private val observer = Route2PassiveDrawer(
-        Route2TerminalGesture(config.scaledTouchSlop.toFloat().coerceAtLeast(1f),
+        TerminalGesture(config.scaledTouchSlop.toFloat().coerceAtLeast(1f),
             config.scaledMinimumFlingVelocity.toFloat().coerceAtLeast(1f)), host, host, onFailure,
     )
     private val ui = Handler(Looper.getMainLooper())
@@ -65,25 +67,25 @@ internal class Route2OemTerminalInput private constructor(
         observer.disarm()
     }
 
-    private fun sample(event: MotionEvent): Route2TerminalGesture.Sample? {
+    private fun sample(event: MotionEvent): TerminalGesture.Sample? {
         if (event.source != InputDevice.SOURCE_TOUCHSCREEN) return null
         val action = when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> Route2TerminalGesture.Action.Down
-            MotionEvent.ACTION_MOVE -> Route2TerminalGesture.Action.Move
-            MotionEvent.ACTION_UP -> Route2TerminalGesture.Action.Up
-            MotionEvent.ACTION_CANCEL -> Route2TerminalGesture.Action.Cancel
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> Route2TerminalGesture.Action.PointerChange
+            MotionEvent.ACTION_DOWN -> TerminalGesture.Action.Down
+            MotionEvent.ACTION_MOVE -> TerminalGesture.Action.Move
+            MotionEvent.ACTION_UP -> TerminalGesture.Action.Up
+            MotionEvent.ACTION_CANCEL -> TerminalGesture.Action.Cancel
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> TerminalGesture.Action.PointerChange
             else -> return null
         }
         val count = event.pointerCount
         val finger = count == 1 && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
         // Primitive snapshot before dispatch. Do not allocate, copy or mutate MotionEvent buffers.
-        return Route2TerminalGesture.Sample(action, event.downTime, event.eventTime, event.deviceId,
+        return TerminalGesture.Sample(action, event.downTime, event.eventTime, event.deviceId,
             event.source, if (finger) event.getPointerId(0) else -1, count,
             if (finger) event.rawX else Float.NaN, if (finger) event.rawY else Float.NaN)
     }
 
-    private fun eligibility(sample: Route2TerminalGesture.Sample): Route2TerminalGesture.Eligibility? {
+    private fun eligibility(sample: TerminalGesture.Sample): TerminalGesture.Eligibility? {
         val e = host.evidence()
         if (!stableNormal(e) || initial.window !== e.window || initial.modeIdentity !== e.modeIdentity ||
             !initial.surface.hasSameIdentity(e.surface) || api.workspace.invoke(a) !== workspace || !workspace.isShown ||
@@ -91,17 +93,17 @@ internal class Route2OemTerminalInput private constructor(
         val current = api.page.invoke(workspace) as Int
         val rtl = workspace.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val pageCount = api.count.invoke(workspace) as Int
-        if (current !in 0 until pageCount || !Route2TerminalGesture.isSettledEdge(current,
+        if (current !in 0 until pageCount || !TerminalGesture.isSettledEdge(current,
                 api.next.invoke(workspace) as Int, pageCount, api.panels.invoke(workspace) as Int, rtl,
                 workspace.scrollX, api.scrollForPage.invoke(workspace, current) as Int)) return null
         val screen = api.screenId.invoke(workspace, current) as Int
         if (screen < 0) return null
         val bounds = allowedBounds() ?: return null
-        if (sample.action == Route2TerminalGesture.Action.Down && !nativeTouchIsSimple(sample.x, sample.y)) return null
-        return Route2TerminalGesture.Eligibility(e.window, host, screen.toLong(), bounds, rtl, e.sequence, e.modeIdentity)
+        if (sample.action == TerminalGesture.Action.Down && !nativeTouchIsSimple(sample.x, sample.y)) return null
+        return TerminalGesture.Eligibility(e.window, host, screen.toLong(), bounds, rtl, e.sequence, e.modeIdentity)
     }
 
-    private fun allowedBounds(): Route2TerminalGesture.Bounds? {
+    private fun allowedBounds(): TerminalGesture.Bounds? {
         val decor = a.window.decorView
         val d = decor.screenVisibleRect() ?: return null
         val w = workspace.screenVisibleRect() ?: return null
@@ -109,7 +111,7 @@ internal class Route2OemTerminalInput private constructor(
             WindowInsets.Type.systemGestures() or WindowInsets.Type.mandatorySystemGestures() or WindowInsets.Type.displayCutout()) ?: return null
         val density = decor.resources.displayMetrics.density
         if (!density.isFinite() || density <= 0f) return null
-        return Route2TerminalGesture.Bounds(
+        return TerminalGesture.Bounds(
             maxOf(w.left, d.left + insets.left).toFloat(), maxOf(w.top, d.top + insets.top).toFloat(),
             minOf(w.right, d.right - insets.right).toFloat(), minOf(w.bottom, d.bottom - maxOf(insets.bottom, (48f * density).toInt())).toFloat(),
         )

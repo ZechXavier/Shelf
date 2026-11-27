@@ -1,10 +1,12 @@
 package dev.roy.applibrary.lsp.route2
 
+import dev.roy.applibrary.lsp.common.TerminalGesture
+
 /** Connects the passive recognizer to a single lab request. Not installed as a touch hook.
  * Callers snapshot real input before dispatch, and read eligibility only after original returns.
  * One arm permits no more than one request, even after refusal/timeout/failure. */
 internal class Route2PassiveDrawer(
-    private val gesture: Route2TerminalGesture,
+    private val gesture: TerminalGesture,
     private val host: Route2DrawerCommit.Host,
     private val hostIdentity: Any,
     private val onFailure: (Throwable) -> Unit,
@@ -19,8 +21,8 @@ internal class Route2PassiveDrawer(
     val failure: Route2DrawerCommit.Failure? get() = observation?.failure
 
     fun <T> dispatch(
-        sample: Route2TerminalGesture.Sample,
-        eligibility: () -> Route2TerminalGesture.Eligibility?,
+        sample: TerminalGesture.Sample,
+        eligibility: () -> TerminalGesture.Eligibility?,
         original: () -> T,
     ): T {
         val seen = ++delivery
@@ -39,7 +41,7 @@ internal class Route2PassiveDrawer(
                 onFailure(fault)
             }) {
                 val stamp = when (sample.action) {
-                    Route2TerminalGesture.Action.Down, Route2TerminalGesture.Action.Up -> eligibility()?.takeIf { it.host === hostIdentity }
+                    TerminalGesture.Action.Down, TerminalGesture.Action.Up -> eligibility()?.takeIf { it.host === hostIdentity }
                     else -> null
                 }
                 if (!armed || delivery != seen) return@sideEffect

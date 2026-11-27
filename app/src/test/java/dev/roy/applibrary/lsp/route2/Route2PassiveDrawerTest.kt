@@ -1,6 +1,8 @@
 package dev.roy.applibrary.lsp.route2
 
-import dev.roy.applibrary.lsp.route2.Route2TerminalGesture.Action
+import dev.roy.applibrary.lsp.common.TerminalGesture
+
+import dev.roy.applibrary.lsp.common.TerminalGesture.Action
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -17,8 +19,8 @@ class Route2PassiveDrawerTest {
         val calls = mutableListOf<String>()
         var beforeEvidence: () -> Unit = {}
 
-        fun stamp() = Route2TerminalGesture.Eligibility(originalWindow, this, 5L,
-            Route2TerminalGesture.Bounds(2f, 4f, 402f, 404f), false, sequence, mode)
+        fun stamp() = TerminalGesture.Eligibility(originalWindow, this, 5L,
+            TerminalGesture.Bounds(2f, 4f, 402f, 404f), false, sequence, mode)
         override fun evidence(): Route2DrawerCommit.Evidence {
             beforeEvidence()
             return Route2DrawerCommit.Evidence(window, surface, mode, Route2DrawerCommit.Mode.Drawer,
@@ -43,11 +45,11 @@ class Route2PassiveDrawerTest {
     private class Fixture {
         val host = Host()
         val errors = mutableListOf<Throwable>()
-        val experiment = Route2PassiveDrawer(Route2TerminalGesture(10f, 800f), host, host, errors::add)
+        val experiment = Route2PassiveDrawer(TerminalGesture(10f, 800f), host, host, errors::add)
         fun event(action: Action, base: Long = 100, native: () -> Boolean = { false }): Boolean {
             val offset = when (action) { Action.Down -> 0; Action.Move -> 30; else -> 50 }
             val x = when (action) { Action.Down -> 340f; Action.Move -> 200f; else -> 85f }
-            return experiment.dispatch(Route2TerminalGesture.Sample(action, base, base + offset, 3, 4098, 0, 1, x, 220f),
+            return experiment.dispatch(TerminalGesture.Sample(action, base, base + offset, 3, 4098, 0, 1, x, 220f),
                 eligibility = host::stamp, original = { host.calls += "native:$action"; native() })
         }
         fun swipe(base: Long = 100) { event(Action.Down, base); event(Action.Move, base); assertFalse(event(Action.Up, base)) }

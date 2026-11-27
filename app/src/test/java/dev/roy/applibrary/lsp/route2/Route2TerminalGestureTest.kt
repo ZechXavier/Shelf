@@ -1,9 +1,11 @@
 package dev.roy.applibrary.lsp.route2
 
-import dev.roy.applibrary.lsp.route2.Route2TerminalGesture.Action
-import dev.roy.applibrary.lsp.route2.Route2TerminalGesture.Bounds
-import dev.roy.applibrary.lsp.route2.Route2TerminalGesture.Eligibility
-import dev.roy.applibrary.lsp.route2.Route2TerminalGesture.Sample
+import dev.roy.applibrary.lsp.common.TerminalGesture
+
+import dev.roy.applibrary.lsp.common.TerminalGesture.Action
+import dev.roy.applibrary.lsp.common.TerminalGesture.Bounds
+import dev.roy.applibrary.lsp.common.TerminalGesture.Eligibility
+import dev.roy.applibrary.lsp.common.TerminalGesture.Sample
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -14,7 +16,7 @@ class Route2TerminalGestureTest {
     private data class EqualReference(val value: Int)
 
     private class Fixture(rtl: Boolean = false) {
-        val gesture = Route2TerminalGesture(slopPx = 10f, flingThresholdPxPerSecond = 500f)
+        val gesture = TerminalGesture(slopPx = 10f, flingThresholdPxPerSecond = 500f)
         val eligible = Eligibility(EqualReference(1), EqualReference(2), 800L,
             Bounds(10f, 20f, 1010f, 1000f), rtl, 0L, Any())
         val down = Sample(Action.Down, 100L, 100L, 4, 4098, 7, 1, 500f, 500f)
@@ -30,11 +32,11 @@ class Route2TerminalGestureTest {
     }
 
     @Test fun pagerAndItsScrollMustBothBeAtTheSettledEdge() {
-        assertEquals(true, Route2TerminalGesture.isSettledEdge(3, 3, 4, 1, false, 1200, 1200))
-        assertEquals(true, Route2TerminalGesture.isSettledEdge(0, 0, 4, 1, true, 0, 0))
-        assertEquals(false, Route2TerminalGesture.isSettledEdge(2, 3, 4, 1, false, 1200, 1200))
-        assertEquals(false, Route2TerminalGesture.isSettledEdge(3, 3, 4, 1, false, 1230, 1200))
-        assertEquals(false, Route2TerminalGesture.isSettledEdge(0, 0, 1, 2, true, 0, 0))
+        assertEquals(true, TerminalGesture.isSettledEdge(3, 3, 4, 1, false, 1200, 1200))
+        assertEquals(true, TerminalGesture.isSettledEdge(0, 0, 4, 1, true, 0, 0))
+        assertEquals(false, TerminalGesture.isSettledEdge(2, 3, 4, 1, false, 1200, 1200))
+        assertEquals(false, TerminalGesture.isSettledEdge(3, 3, 4, 1, false, 1230, 1200))
+        assertEquals(false, TerminalGesture.isSettledEdge(0, 0, 1, 2, true, 0, 0))
     }
 
     @Test fun invalidScreenIdentifiersNeverArm() {

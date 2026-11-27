@@ -1,11 +1,11 @@
-package dev.roy.applibrary.lsp.route2
+package dev.roy.applibrary.lsp.common
 
 import dev.roy.applibrary.lsp.LauncherCategoryPageRules as Rules
 import dev.roy.applibrary.lsp.LauncherCategoryPageRules.Direction
 import kotlin.math.abs
 
-/** Passive, single-stream observer for Drawer entry at the settled workspace edge. */
-internal class Route2TerminalGesture(
+/** Passive, single-stream observer for entry at the settled workspace edge. */
+internal class TerminalGesture(
     private val slopPx: Float,
     private val flingThresholdPxPerSecond: Float,
 ) {
@@ -34,7 +34,7 @@ internal class Route2TerminalGesture(
                 x >= left && x < right && y >= top && y < bottom
     }
 
-    /** Fresh evidence of eligible Drawer mode, an interactive window and a settled edge page. */
+    /** Fresh evidence of the eligible host mode, an interactive window and a settled edge page. */
     data class Eligibility(
         val window: Any,
         val host: Any,
