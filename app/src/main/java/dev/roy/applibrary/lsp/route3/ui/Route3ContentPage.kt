@@ -41,6 +41,7 @@ internal class Route3ContentPage(
     private var icons: Route3IconProvider? = null,
     private val insetPolicy: Route3InsetPolicy = Route3InsetPolicy.ParentManaged,
     nativeColors: Route3NativeColors? = null,
+    nativeSearch: Route3NativeSearchGlyph? = null,
 ) : LinearLayout(context) {
     private val ui = Handler(Looper.getMainLooper())
     private val palette = Route3Palette.resolve(
@@ -75,6 +76,12 @@ internal class Route3ContentPage(
         setPaddingRelative(dp(16), dp(8), dp(16), dp(8))
         minHeight = dp(52)
         background = rounded(palette.search, 24)
+        nativeSearch?.takeIf { it.drawable.callback == null && Route3Palette.readableGlyph(it.ink, palette.search) }?.let {
+            val glyph = it.drawable
+            glyph.setBounds(0, 0, glyph.intrinsicWidth, glyph.intrinsicHeight)
+            compoundDrawablePadding = dp(10)
+            setCompoundDrawablesRelative(glyph, null, null, null)
+        }
     }
     private val leaveSearch = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
         text = strings.exitSearch

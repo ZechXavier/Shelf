@@ -18,6 +18,7 @@ import dev.roy.applibrary.lsp.route3.ui.Route3ContentStrings
 import dev.roy.applibrary.lsp.route3.ui.Route3IconProvider
 import dev.roy.applibrary.lsp.route3.ui.Route3InsetPolicy
 import dev.roy.applibrary.lsp.route3.ui.Route3NativeColors
+import dev.roy.applibrary.lsp.route3.ui.Route3NativeSearchGlyph
 import dev.roy.applibrary.lsp.route3.ui.Route3UiApp
 
 /** One Shelf page's directory binding. Creating the inert page does not register a listener or
@@ -30,6 +31,7 @@ internal class Route3CatalogPageBinding(
     icons: Route3IconProvider? = null,
     insetPolicy: Route3InsetPolicy = Route3InsetPolicy.ParentManaged,
     nativeColors: Route3NativeColors? = null,
+    nativeSearch: Route3NativeSearchGlyph? = null,
     private var onPress: ((Route3AppLaunch.Tap<CatalogAppKey>, Route3AppPress) -> Unit)?,
 ) : Route3PageHost.Page<View>, AutoCloseable {
     class Labels(val empty: String, val reading: String, val unavailable: String, private val moduleResources: Resources) {
@@ -78,7 +80,7 @@ internal class Route3CatalogPageBinding(
             // The receiver may handle only this click, not save it as a deferred launch request.
             try { onPress?.invoke(tap, press) } finally { tap.takeAuthority() }
         }
-    }, icons ?: platformIcons, insetPolicy, nativeColors)
+    }, icons ?: platformIcons, insetPolicy, nativeColors, nativeSearch)
 
     override fun onCommitted(isCurrent: () -> Boolean) {
         checkMain()

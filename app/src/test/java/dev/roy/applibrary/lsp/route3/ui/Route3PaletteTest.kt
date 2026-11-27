@@ -44,6 +44,14 @@ class Route3PaletteTest {
         checkContrast(p)
     }
 
+    @Test fun searchGlyphRequiresOpaqueContrastAgainstItsActualSurface() {
+        assertTrue(Route3Palette.readableGlyph(black, white))
+        assertTrue(Route3Palette.readableGlyph(white, night))
+        assertFalse(Route3Palette.readableGlyph(0x66ffffff, night))
+        assertFalse(Route3Palette.readableGlyph(0xff777777.toInt(), 0xff777777.toInt()))
+        assertFalse(Route3Palette.readableGlyph(white, 0x66000000))
+    }
+
     @Test fun graySurfacesRetainLegibleTextAcrossTheirFullRange() {
         for (gray in 0..255) {
             val surface = black or ((gray shl 16) or (gray shl 8) or gray)

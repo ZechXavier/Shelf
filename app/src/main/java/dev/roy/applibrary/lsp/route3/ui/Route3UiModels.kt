@@ -71,6 +71,9 @@ internal enum class Route3InsetPolicy {
 
 internal enum class Route3ContentBack { None, SearchClosed, CategoryClosed }
 
+/** One detached search glyph from the current themed host; it must not be shared with OEM views. */
+internal class Route3NativeSearchGlyph(val drawable: Drawable, val ink: Int)
+
 internal enum class Route3AppOrigin { CategoryPreview, ExpandedCategory, Search }
 internal data class Route3AppPress(val key: Any, val origin: Route3AppOrigin, val categoryKey: Any?)
 

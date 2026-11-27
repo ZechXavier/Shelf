@@ -38,6 +38,9 @@ internal class Route3Palette private constructor(
             return Route3Palette(base, cardSurface, searchSurface, main, muted, accent, touch)
         }
 
+        internal fun readableGlyph(color: Int, background: Int): Boolean =
+            color.opaque() && background.opaque() && contrast(color, background) >= 3.0
+
         internal fun contrast(a: Int, b: Int): Double {
             val one = luminance(a)
             val two = luminance(b)

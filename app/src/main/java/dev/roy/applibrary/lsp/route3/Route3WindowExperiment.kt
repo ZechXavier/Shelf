@@ -106,7 +106,8 @@ internal class Route3WindowExperiment private constructor(
             var experiment: Route3WindowExperiment? = null
             experiment = armForLab(activity, permit, verifiedLaunchPort) { token, colors ->
                 Route3CatalogPageBinding(activity, Process.myUserHandle(), strings, labels,
-                    nativeColors = colors, onPress = if (verifiedLaunchPort == null) null else { tap, _ ->
+                    nativeColors = colors, nativeSearch = Route3ColorOsSearchGlyphRead.read(activity),
+                    onPress = if (verifiedLaunchPort == null) null else { tap, _ ->
                         experiment?.requestLaunch(token, tap)
                     })
             }

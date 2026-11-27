@@ -65,6 +65,12 @@
 
 先接入保存固件中可独立加载的四个 **without_smooth** 大文件夹静态 XML 资源。只接受调用方独立确认的同窗、同外观代次、同 density 的原生 2×2 静态选择。使用当前 Launcher 资源表加载自有的 `GradientDrawable` 副本并复验形状、原生颜色引用、圆角值，提供同资源表图标尺寸和内边距，不改原生 View 或背景。原始 Drawable 半透明，只有背景、实际裁剪和呈现也验证后才可用作可见 Shelf 材质。模糊、第三方主题层、平滑 OEM 路径或者未知状态不走静态回退。现在没有采集器、没有挂载这套材质，未达 ONEXT 实机对照标准。结构复验工具是 [check_route3_folder_resources.py](tools/check_route3_folder_resources.py)。
 
+## 搜索图标与颜色入口
+
+保存固件的 `search_container_all_apps.xml` 引用原生搜索容器及独立的 `OplusColorFilterContainerView`；搜索视图和颜色入口分别属于抽屉专用类，结构上不能因此视为可独立挂载。实际 COUI 正常搜索矢量 `coui_search_view_icon_normal` 是 20dp，引用 `couiColorSecondNeutral`。未注册的 Shelf 目录实验可在页面构造时从同一 Launcher 的 Resources／Theme 取得独立 `VectorDrawable` 副本，确认名称、大小、非状态色与搜索底板至少 3:1 的非文字对比度后放入输入框；这只复用放大镜，不复用抽屉容器或证明原生搜索底板与 IME 一致。浅色预览和目标固件其他主题可能拒绝显示该图标；不换 tint 冒充原样。当前无设备运行证据，默认模块没有安装该入口。
+
+参考图右侧圆形图标的功能尚未由用户确认；源码里有颜色筛选类仅说明候选，不据此改变分类或增加入口。
+
 ## 与 ONEXT 将如何对照
 
 ONEXT 在原生 `all_apps` 环境里使用原生控件，证明这是有价值的视觉及操作基准，但不证明同一个组件在标准桌面新父级中也能独立工作。Shelf 不复制该抽屉容器、不交换 `mAppsView` 或原生 controller，不把路线三没实现的部分称作更稳定。
