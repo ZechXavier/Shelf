@@ -6,128 +6,70 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 
-/** Shelf-owned child of an already attached host slot. This class installs no listener or Hook.
- * A coordinator must supply explicit authorization for a particular live window before mount.
- * Only the Shelf child is manipulated; all OEM states, listeners, parents and siblings stay owned
- * by the host. All operations must run on the window's UI thread. */
+/** Candidate adapter for a verified host slot; no listener, hook or navigation is installed here.
+ * The caller still needs to prove the exact OEM parent, insets, and input handoff before using
+ * this port. Each operation must run on the activity's UI thread and touches only a Shelf child. */
 internal class Route3OverlaySurface(
     private val activity: Activity,
     private val host: ViewGroup,
-    private val authorize: () -> Boolean,
+    authorize: () -> Boolean,
 ) {
     private val token = host.windowToken
-    private var child: View? = null
-    private var activeLease: Lease? = null
-    private var generation = 0L
-    private var mounting = false
-    private var detaching = false
-    private var disposed = false
-    private var orphanedChild: View? = null
-    var lastFailure: Throwable? = null
-        private set
+    private val lease = Route3SurfaceLease(object : Route3SurfaceLease.Slot<View> {
+        override fun usable(): Boolean = !activity.isDestroyed && !activity.isFinishing &&
+            activity.hasWindowFocus() && token != null && host is FrameLayout && host.isAttachedToWindow &&
+            host.windowToken === token && host.rootView === activity.window.decorView &&
+            activity.window.decorView.windowToken === token && activity.window.decorView.windowVisibility == View.VISIBLE
 
-    class Lease internal constructor(internal val generation: Long)
-
-    private fun validHost(): Boolean = !disposed && !activity.isDestroyed && !activity.isFinishing &&
-        activity.hasWindowFocus() && token != null && host is FrameLayout && host.isAttachedToWindow && host.windowToken === token &&
-        host.rootView === activity.window.decorView && activity.window.decorView.windowToken === token &&
-        activity.window.decorView.windowVisibility == View.VISIBLE
-
-    /** The page is created only after the host was observed idle and the coordinator has authorized
-     * this exact request. Failed factory/attach does not transfer authority to an OEM sibling. */
-    fun mount(factory: () -> View): Lease? {
-        check(Looper.myLooper() === Looper.getMainLooper())
-        if (child != null || mounting || detaching || !validHost()) return null
-        mounting = true
-        val expectedGeneration = generation
-        var next: View? = null
-        return try {
-            if (!authorize() || !validHost() || generation != expectedGeneration) return null
-            next = factory()
-            if (next.parent != null || !authorize() || !validHost() || generation != expectedGeneration || next.parent != null) return null
-            val lease = Lease(++generation)
-            child = next
-            activeLease = lease
-            host.addView(next, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            if (child !== next || !authorize() || activeLease !== lease || generation != lease.generation ||
-                next.parent !== host || !validHost()) {
-                unmount(lease)
-                null
-            } else lease
-        } catch (failure: Exception) {
-            lastFailure = failure
-            if (child === next) {
-                child = null
-                activeLease = null
-                generation++
-                if (next?.parent === host) {
-                    remove(next)
-                }
-            }
-            null
-        } finally {
-            mounting = false
+        override fun parentOf(view: View) = when {
+            view.parent === host -> Route3SurfaceLease.Parent.Slot
+            view.parent == null -> Route3SurfaceLease.Parent.Detached
+            else -> Route3SurfaceLease.Parent.Other
         }
+
+        override fun attach(view: View) {
+            check(view.parent == null)
+            host.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+
+        override fun detach(view: View) {
+            if (view.parent === host) host.removeView(view)
+        }
+
+        override fun hide(view: View) {
+            if (view.parent === host) view.visibility = View.GONE
+        }
+    }, authorize)
+
+    val lastFailure: Throwable? get() = lease.lastFailure
+
+    fun mount(factory: () -> View): Route3SurfaceLease.Ticket? {
+        checkMain()
+        return lease.mount(factory)
     }
 
-    fun current(lease: Lease): View? {
-        check(Looper.myLooper() === Looper.getMainLooper())
-        val view = child ?: return null
-        if (activeLease !== lease || !validHost() || !authorize()) return null
-        return view.takeIf { activeLease === lease && child === it && lease.generation == generation && it.parent === host && validHost() }
+    fun current(ticket: Route3SurfaceLease.Ticket): View? {
+        checkMain()
+        return lease.current(ticket)
     }
 
-    /** Only the Shelf root is translated; native workspace state belongs to the host. */
-    fun render(lease: Lease, fraction: Float): Boolean {
-        val view = current(lease) ?: return false
+    /** Only the Shelf root is translated; native workspace transforms stay OEM-owned. */
+    fun render(ticket: Route3SurfaceLease.Ticket, fraction: Float): Boolean {
+        val view = current(ticket) ?: return false
         val offset = Route3Geometry.shelfOffset(host.width, fraction, host.layoutDirection == View.LAYOUT_DIRECTION_RTL) ?: return false
         view.translationX = offset
-        return current(lease) === view
+        return current(ticket) === view
     }
 
-    /** Invalidates the lease before a detach that can synchronously reenter Launcher callbacks. */
-    fun unmount(lease: Lease): Boolean {
-        check(Looper.myLooper() === Looper.getMainLooper())
-        if (activeLease !== lease || lease.generation != generation) return false
-        val view = child ?: return false
-        child = null
-        activeLease = null
-        generation++
-        return remove(view)
+    fun unmount(ticket: Route3SurfaceLease.Ticket): Boolean {
+        checkMain()
+        return lease.unmount(ticket)
     }
 
     fun dispose() {
-        check(Looper.myLooper() === Looper.getMainLooper())
-        disposed = true
-        val view = child ?: orphanedChild
-        child = null
-        activeLease = null
-        generation++
-        if (view != null) remove(view)
+        checkMain()
+        lease.dispose()
     }
 
-    private fun remove(view: View): Boolean {
-        if (view.parent !== host) {
-            if (orphanedChild === view) orphanedChild = null
-            return true
-        }
-        if (detaching) return false
-        detaching = true
-        return try {
-            host.removeView(view)
-            check(view.parent !== host) { "Shelf child was not detached" }
-            if (orphanedChild === view) orphanedChild = null
-            true
-        } catch (failure: Exception) {
-            lastFailure = failure
-            // Preserve only the Shelf child for explicit cleanup; never mount a second one.
-            orphanedChild = view.takeIf { it.parent === host }
-            disposed = true
-            // Best effort on our own view only; no sibling or system navigation changes.
-            orphanedChild?.let { runCatching { it.visibility = View.GONE } }
-            false
-        } finally {
-            detaching = false
-        }
-    }
+    private fun checkMain() = check(Looper.myLooper() === Looper.getMainLooper())
 }
