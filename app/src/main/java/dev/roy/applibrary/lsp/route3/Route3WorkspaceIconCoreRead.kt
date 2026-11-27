@@ -8,6 +8,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.VectorDrawable
 import android.os.Looper
 import android.view.View
+import dev.roy.applibrary.lsp.screenVisibleRect
 import dev.roy.applibrary.lsp.route3.catalog.CatalogAppKey
 import dev.roy.applibrary.lsp.route3.catalog.Route3NativeIconSample
 import java.lang.reflect.Modifier
@@ -34,7 +35,9 @@ internal class Route3WorkspaceIconCoreRead private constructor(
     /** A brand-new OEM Drawable, plus a separately cloned static badge. One-use diagnostic only. */
     class StaticLayers internal constructor(private var drawable: Drawable?, private var bitmap: Bitmap?,
                                             val sourceScope: Route3NativeIconSample.Scope,
-                                            val sourceWindow: Any) :
+                                            val sourceWindow: Any,
+                                            val sourceFootprint: Route3StaticIconGeometry.Bounds,
+                                            val sourceSize: Route3StaticIconGeometry.Bounds) :
         Route3NativeIconSample.Owned<Drawable> {
         override val material: Drawable get() = checkNotNull(drawable)
         /** Transfers the unpublished result. After rendering, allow normal GC instead of recycling
@@ -56,6 +59,8 @@ internal class Route3WorkspaceIconCoreRead private constructor(
             val before = source(icon, originalItem, allowBadge = true) ?: return@acquire null
             val badge = before.badge ?: return@acquire null
             val geometry = before.layers ?: return@acquire null
+            val sourceRect = icon.screenVisibleRect() ?: return@acquire null
+            if (sourceRect.width() != icon.width || sourceRect.height() != icon.height) return@acquire null
             val bits = before.bmp.copy(Bitmap.Config.ARGB_8888, false) ?: return@acquire null
             if (bits === before.bmp) return@acquire null
             var keep = false
@@ -73,8 +78,8 @@ internal class Route3WorkspaceIconCoreRead private constructor(
                 if (api.badge.invoke(out) !== newBadge || !eligibleBadge(newBadge) ||
                     !geometry.agreesWith(Route3StaticIconGeometry.Layers(bounds(out.bounds), bounds(newBadge.bounds)))) return@acquire null
                 val after = source(icon, originalItem, allowBadge = true) ?: return@acquire null
-                if (!before.matches(after)) return@acquire null
-                val result = StaticLayers(out, bits, scope, baseline.window)
+                if (!before.matches(after) || icon.screenVisibleRect() != sourceRect) return@acquire null
+                val result = StaticLayers(out, bits, scope, baseline.window, bounds(sourceRect), geometry.base)
                 keep = true
                 result
             } finally { if (!keep) bits.recycle() }

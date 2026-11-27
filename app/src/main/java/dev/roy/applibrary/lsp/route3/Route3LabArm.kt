@@ -22,6 +22,7 @@ internal class Route3LabArm(private val home: Target, private val action: Any) {
 
     /** A proof may be consumed once even if resolving the actual adapter later fails. */
     class Permit private constructor(private val gate: Route3LabArm) {
+        fun availableFor(window: Any, display: Int): Boolean = gate.available(this, window, display)
         fun consume(window: Any, display: Int): Boolean = gate.consume(this, window, display)
         fun usable(window: Any, display: Int): Boolean = gate.usable(this, window, display)
         fun revoke() = gate.revoke(this)
@@ -59,8 +60,10 @@ internal class Route3LabArm(private val home: Target, private val action: Any) {
     private fun auth(permit: Permit, window: Any, display: Int) =
         !revoked && issued === permit && home.window === window && home.display == display
 
+    private fun available(permit: Permit, window: Any, display: Int) = !consumed && auth(permit, window, display)
+
     private fun consume(permit: Permit, window: Any, display: Int): Boolean {
-        if (consumed || !auth(permit, window, display)) return false
+        if (!available(permit, window, display)) return false
         consumed = true
         return true
     }

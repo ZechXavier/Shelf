@@ -19,9 +19,12 @@ class Route3LabArmTest {
         val permit = requireNotNull(arm.verify(observed()))
         assertNull(arm.verify(observed()))
         assertFalse(permit.usable(home.window, 0))
+        repeat(2) { assertTrue(permit.availableFor(home.window, 0)) }
+        assertFalse(permit.availableFor(Any(), 0))
         assertFalse(permit.consume(Any(), 0))
         assertFalse(permit.consume(home.window, 1))
         assertTrue(permit.consume(home.window, 0))
+        assertFalse(permit.availableFor(home.window, 0))
         assertFalse(permit.consume(home.window, 0))
         assertTrue(permit.usable(home.window, 0))
     }
