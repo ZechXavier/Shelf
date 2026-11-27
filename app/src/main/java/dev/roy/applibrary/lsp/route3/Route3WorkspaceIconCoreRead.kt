@@ -32,18 +32,24 @@ internal class Route3WorkspaceIconCoreRead private constructor(
     private val admission = Route3NativeIconSample(expected, scope)
 
     /** A brand-new OEM Drawable, plus a separately cloned static badge. One-use diagnostic only. */
-    class StaticLayers internal constructor(private var drawable: Drawable?, private val bitmap: Bitmap) :
+    class StaticLayers internal constructor(private var drawable: Drawable?, private var bitmap: Bitmap?,
+                                            val sourceScope: Route3NativeIconSample.Scope,
+                                            val sourceWindow: Any) :
         Route3NativeIconSample.Owned<Drawable> {
         override val material: Drawable get() = checkNotNull(drawable)
+        /** Transfers the unpublished result. After rendering, allow normal GC instead of recycling
+         * a bitmap the render thread may still have in an already-recorded display list. */
+        internal fun takeForDisplay(): Drawable? = drawable.also { drawable = null; bitmap = null }
         override fun discard() {
-            if (drawable == null) return
             drawable = null
-            bitmap.recycle()
+            val owned = bitmap
+            bitmap = null
+            owned?.recycle()
         }
     }
 
     fun captureStaticLayersAfterBind(icon: View, originalItem: Any, nativeBind: Long,
-                                    readScope: () -> Route3NativeIconSample.Scope?): Route3NativeIconSample.Owned<Drawable>? {
+                                    readScope: () -> Route3NativeIconSample.Scope?): StaticLayers? {
         if (Looper.myLooper() !== Looper.getMainLooper()) return null
         val observation = Route3NativeIconSample.Observed(expected, scope, nativeBind, Route3NativeIconSample.MaterialKind.Workspace)
         return admission.acquire(observation, readScope) {
@@ -68,11 +74,11 @@ internal class Route3WorkspaceIconCoreRead private constructor(
                     !geometry.agreesWith(Route3StaticIconGeometry.Layers(bounds(out.bounds), bounds(newBadge.bounds)))) return@acquire null
                 val after = source(icon, originalItem, allowBadge = true) ?: return@acquire null
                 if (!before.matches(after)) return@acquire null
-                val result = StaticLayers(out, bits)
+                val result = StaticLayers(out, bits, scope, baseline.window)
                 keep = true
                 result
             } finally { if (!keep) bits.recycle() }
-        }
+        } as? StaticLayers
     }
 
     private fun independentCopy(copy: Bitmap, original: Bitmap) = !copy.isMutable && !copy.isRecycled &&
