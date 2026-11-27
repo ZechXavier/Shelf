@@ -12,6 +12,10 @@
 
 未注册的输入确认现在使用精确 `Route3TerminalHandoff` 请求：原生先处理的实际 UP 记录包含 down/up 时间、设备、source 和 pointer；原生独立观察结果还必须关联同一窗口、父级、末页、模式实例与导航序号。`Unknown` 等待原有期限；匹配请求的取消／原生接管立即撤销，其他手势或来源的结果不能确认、撤销或重放本次请求。布局就绪继续独立复核。这个类型不采集原生 controller 所有权，也不能证明真实输入已转交；实际观察适配尚未注册，不能用请求自己构造「已交接」结果。
 
+单独的 `Route3WorkspaceTerminalRead` 已实现未注册的局部观察：围绕确切的 `Launcher.dispatchTouchEvent`，核对同一轮原生调用中实际 Workspace `onTouchEvent` 是否处理了同一个单指 UP。原生 `BaseDragLayer.dispatchTouchEvent` 正常末端固定返回 true，不能用来判归属；观察器另读其 active／proxy controller、代理 consumer 和 `mTouchDispatchState`。静态已核对普通 Launcher 输入的 0x9 状态，经原生 UP 分支 `&= -12` 清到 0；额外位、控制器存在、重复 Workspace 交付、嵌套外层或读取失败均无候选。所有原生返回值／异常照常传出。
+
+这只是**Workspace 已处理该终端且局部控制器状态符合静态分支**的候选，不证明系统级导航、外部 input consumer 或所有原生异步动作均已退出。它不构造 `ReleasedToWorkspace` 观察、不注册 Hook；真正的接管观察、系统导航排除和真机行为仍要补齐。固定固件声明可用 `tools/check_route3_terminal_dex.py` 复核。
+
 | 独立场景 | 可证实的期待 |
 |---|---|
 | 未授权／重放授权／相同 PID 但进程重启／不同窗口或显示器 | 原生继续，Shelf 不创建视图、不加载应用；记未授权或未证实。 |
