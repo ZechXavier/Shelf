@@ -5,6 +5,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class Route3FolderTileLayoutTest {
+    @Test fun narrowWidthAndLargeTextUseOneColumn() {
+        assertEquals(1, Route3FolderTileLayout.columns(275.9f, 1f))
+        assertEquals(2, Route3FolderTileLayout.columns(276f, 1f))
+        assertEquals(1, Route3FolderTileLayout.columns(360f, 1.5f))
+        assertEquals(1, Route3FolderTileLayout.columns(Float.NaN, 1f))
+    }
+
+    @Test fun oddNumberOfGroupsPreservesOrderWithoutAFakeCategory() {
+        val groups = List(5) { Route3UiCategory(it, "Group $it", emptyList()) }
+        assertEquals(listOf(groups.take(2), groups.subList(2, 4), listOf(groups[4])), Route3FolderTileLayout.rows(groups, 2))
+        assertEquals(groups.map { listOf(it) }, Route3FolderTileLayout.rows(groups, 1))
+    }
+
     @Test fun upToFourIconsAreDirectAndEmptyCellsStayEmpty() {
         for (count in 0..4) {
             val category = Route3UiCategory("group", "Group", (0 until count).toList())

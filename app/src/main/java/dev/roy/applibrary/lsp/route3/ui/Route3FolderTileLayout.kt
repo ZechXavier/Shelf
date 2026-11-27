@@ -9,6 +9,19 @@ internal object Route3FolderTileLayout {
         data object Empty : Cell
     }
 
+    const val rowGapDp = 12
+    const val maxBoardDp = 208
+    const val minTargetDp = 48
+    private const val minTileDp = 132
+
+    fun columns(widthDp: Float, fontScale: Float): Int =
+        if (widthDp.isFinite() && widthDp >= 2 * minTileDp + rowGapDp && fontScale in 0f..1.4f) 2 else 1
+
+    fun rows(categories: List<Route3UiCategory>, columns: Int): List<List<Route3UiCategory>> {
+        require(columns in 1..2)
+        return categories.chunked(columns)
+    }
+
     fun cells(category: Route3UiCategory): List<Cell> {
         val keys = category.appKeys
         if (keys.size <= 4) {

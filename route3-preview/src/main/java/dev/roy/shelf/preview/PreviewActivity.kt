@@ -6,11 +6,9 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
-import android.util.TypedValue
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -53,8 +51,6 @@ class PreviewActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             isFocusableInTouchMode = true
             setBackgroundColor(colors.surface)
-            addView(header(R.string.preview_title, 27f, heading = true, color = colors.text))
-            addView(header(R.string.preview_description, 13f, heading = false, color = colors.text))
             addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
             // Insets belong to the Activity wrapper. The reused page only adds visual spacing.
             setOnApplyWindowInsetsListener { view, insets ->
@@ -78,14 +74,6 @@ class PreviewActivity : Activity() {
         page?.dispose()
         page = null
         super.onDestroy()
-    }
-
-    private fun header(caption: Int, size: Float, heading: Boolean, color: Int) = TextView(this).apply {
-        setText(caption)
-        setTextColor(color)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
-        isAccessibilityHeading = heading
-        setPaddingRelative(dp(20), dp(if (heading) 16 else 4), dp(20), dp(if (heading) 0 else 6))
     }
 
     private fun sampleSnapshot(): Route3UiSnapshot {

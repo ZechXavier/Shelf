@@ -83,7 +83,12 @@ internal class Route3ContentPage(
         visibility = GONE
         setOnClickListener { exitSearch() }
     }
-    private val list = ListView(context).apply {
+    private val list = object : ListView(context) {
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w != oldw) refreshOverviewColumns()
+        }
+    }.apply {
         divider = null
         isVerticalScrollBarEnabled = true
         clipToPadding = false
@@ -99,6 +104,19 @@ internal class Route3ContentPage(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
     private val adapter = ContentAdapter()
+    private var overviewColumns = 1
+    private val updateOverview = Runnable {
+        if (attached && !disposed && !searching && categoryKey == null) render()
+    }
+
+    private fun refreshOverviewColumns() {
+        val width = list.width / resources.displayMetrics.density
+        val next = Route3FolderTileLayout.columns(width, resources.configuration.fontScale)
+        if (next == overviewColumns) return
+        overviewColumns = next
+        ui.removeCallbacks(updateOverview)
+        ui.post(updateOverview)
+    }
     private val navigation = Route3ContentNavigation()
     private var data: Route3ContentData = Route3ContentData.Ready(Route3UiSnapshot(emptyList(), emptyList()))
     private val snapshot get() = (data as? Route3ContentData.Ready)?.snapshot
@@ -138,7 +156,7 @@ internal class Route3ContentPage(
         addView(viewport, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         list.adapter = adapter
         list.emptyView = status
-        list.setRecyclerListener { recycled -> (recycled.tag as? RowHolder)?.release() }
+        list.setRecyclerListener { recycled -> (recycled.tag as? Holder)?.release() }
         search.setOnFocusChangeListener { _, focused ->
             if (focused && !disposed && !searching && !suppressText) {
                 navigation.enterSearch()
@@ -208,7 +226,11 @@ internal class Route3ContentPage(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         attached = true
-        if (!disposed) render()
+        if (!disposed) {
+            refreshOverviewColumns()
+            ui.removeCallbacks(updateOverview)
+            render()
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -291,7 +313,9 @@ internal class Route3ContentPage(
         }
         val content = state.snapshot
         if (!searching) {
-            adapter.replace(content.rows(categoryKey, false, "").orEmpty())
+            val expanded = categoryKey
+            if (expanded == null) adapter.overview(content.categories, overviewColumns)
+            else adapter.replace(content.rows(expanded, false, "").orEmpty())
             return
         }
         adapter.replace(emptyList()) // No stale clickable results while a new query is in flight.
@@ -329,6 +353,7 @@ internal class Route3ContentPage(
     }
 
     private fun cancelWork() {
+        ui.removeCallbacks(updateOverview)
         generation++
         cancelQuery()
         cancelIcons()
@@ -380,57 +405,78 @@ internal class Route3ContentPage(
         }
     }
 
-    private inner class RowHolder(val root: View, val label: TextView?, val icon: IconBinding?,
-                                  val preview: List<IconBinding> = emptyList(), val title: TextView? = null,
-                                  val open: Button? = null) {
-        fun release() { icon?.cancel(); preview.forEach { it.cancel() } }
+    private interface Holder {
+        val root: View
+        fun release()
+    }
+
+    private inner class AppHolder(override val root: View, val label: TextView, val icon: IconBinding) : Holder {
+        var binding = 0L
+            private set
+        override fun release() {
+            binding++
+            root.setOnClickListener(null)
+            icon.cancel()
+        }
+    }
+
+    private inner class OverviewHolder(override val root: View, val tiles: List<FolderTile>) : Holder {
+        override fun release() = tiles.forEach { it.clear() }
+    }
+
+    private sealed interface DisplayRow {
+        data class Apps(val app: Route3UiApp) : DisplayRow
+        data class Tiles(val groups: List<Route3UiCategory>, val columns: Int) : DisplayRow
     }
 
     private inner class ContentAdapter : BaseAdapter() {
-        private var rows: List<Route3UiRow> = emptyList()
-        fun replace(newRows: List<Route3UiRow>) { rows = newRows; notifyDataSetChanged() }
+        private var rows: List<DisplayRow> = emptyList()
+        fun replace(newRows: List<Route3UiRow>) = update(newRows.filterIsInstance<Route3UiRow.App>().map { DisplayRow.Apps(it.app) })
+        fun overview(categories: List<Route3UiCategory>, columns: Int) =
+            update(Route3FolderTileLayout.rows(categories, columns).map { DisplayRow.Tiles(it, columns) })
+        private fun update(newRows: List<DisplayRow>) { rows = newRows; notifyDataSetChanged() }
         override fun getCount() = rows.size
         override fun getItem(position: Int) = rows[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getViewTypeCount() = 2
-        override fun getItemViewType(position: Int) = if (rows[position] is Route3UiRow.Category) 0 else 1
+        override fun getItemViewType(position: Int) = if (rows[position] is DisplayRow.Tiles) 0 else 1
         override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
-            val row = rows[position]
             val boundGeneration = generation
-            val origin = if (searching) Route3AppOrigin.Search else Route3AppOrigin.ExpandedCategory
-            val boundCategory = if (searching) null else categoryKey
-            val holder = recycled?.tag as? RowHolder ?: if (row is Route3UiRow.Category) categoryRow() else appRow()
-            holder.release()
-            when (row) {
-                is Route3UiRow.App -> {
-                    holder.label!!.text = row.app.label
-                    holder.icon!!.bind(row.app)
+            return when (val row = rows[position]) {
+                is DisplayRow.Apps -> {
+                    val holder = recycled?.tag as? AppHolder ?: appRow()
+                    holder.release()
+                    val binding = holder.binding
+                    val origin = if (searching) Route3AppOrigin.Search else Route3AppOrigin.ExpandedCategory
+                    val boundCategory = if (searching) null else categoryKey
+                    holder.label.text = row.app.label
                     holder.root.contentDescription = row.app.label
                     holder.root.setOnClickListener {
-                        if (generation == boundGeneration) appPressed(row.app, origin, boundCategory)
+                        if (generation == boundGeneration && binding == holder.binding) appPressed(row.app, origin, boundCategory)
                     }
+                    holder.icon.bind(row.app)
+                    holder.root
                 }
-                is Route3UiRow.Category -> {
-                    holder.title!!.text = row.category.label
-                    holder.open!!.contentDescription = "${strings.viewAll} ${row.category.label}"
-                    holder.open.setOnClickListener { if (generation == boundGeneration) expand(row.category) }
-                    holder.root.setOnClickListener { if (generation == boundGeneration) expand(row.category) }
-                    holder.preview.forEachIndexed { index, binding ->
-                        val app = row.category.appKeys.getOrNull(index)?.let { snapshot?.byKey?.get(it) }
-                        binding.image.visibility = if (app == null) INVISIBLE else VISIBLE
-                        binding.image.contentDescription = app?.label
-                        binding.image.setOnClickListener(if (app == null) null else OnClickListener {
-                            if (generation == boundGeneration) appPressed(app, Route3AppOrigin.CategoryPreview, row.category.key)
-                        })
-                        if (app != null) binding.bind(app)
+                is DisplayRow.Tiles -> {
+                    val holder = recycled?.tag as? OverviewHolder ?: overviewRow()
+                    holder.release()
+                    val twoColumns = row.columns == 2
+                    holder.tiles.forEachIndexed { index, tile ->
+                        val group = row.groups.getOrNull(index)
+                        tile.container.visibility = when {
+                            group != null -> VISIBLE
+                            twoColumns -> INVISIBLE
+                            else -> GONE
+                        }
+                        if (group != null) tile.bind(group, boundGeneration)
                     }
+                    holder.root
                 }
             }
-            return holder.root
         }
     }
 
-    private fun appRow(): RowHolder {
+    private fun appRow(): AppHolder {
         val icon = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -450,44 +496,156 @@ internal class Route3ContentPage(
             addView(icon, LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(16) })
             addView(label, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
-        return RowHolder(row, label, IconBinding(icon)).also { row.tag = it }
+        return AppHolder(row, label, IconBinding(icon)).also { row.tag = it }
     }
 
-    private fun categoryRow(): RowHolder {
-        val title = TextView(context).apply {
-            setTextColor(palette.text)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-            isAccessibilityHeading = true
+    private fun overviewRow(): OverviewHolder {
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.TOP
+            setPaddingRelative(0, 0, 0, dp(Route3FolderTileLayout.rowGapDp))
         }
-        val open = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
-            text = strings.viewAll
-            setTextColor(palette.action)
-            minimumHeight = dp(48)
-        }
-        val strip = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val preview = List(4) {
-            val icon = ImageView(context).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-                background = ripple(palette.card, 12)
-                isFocusable = true
+        val tiles = List(2) { index ->
+            FolderTile().also { tile ->
+                row.addView(tile.container, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (index == 1) marginStart = dp(Route3FolderTileLayout.rowGapDp)
+                })
             }
-            strip.addView(icon, LayoutParams(0, dp(56), 1f))
-            IconBinding(icon)
         }
-        val card = LinearLayout(context).apply {
+        return OverviewHolder(row, tiles).also { row.tag = it }
+    }
+
+    private inner class FolderTile {
+        private val title = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+            setTextColor(palette.text)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            isAllCaps = false
+            minimumHeight = dp(Route3FolderTileLayout.minTargetDp)
+            minHeight = minimumHeight
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(4), 0, dp(4), 0)
+        }
+        private val board = object : LinearLayout(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val size = minOf(MeasureSpec.getSize(widthMeasureSpec), dp(Route3FolderTileLayout.maxBoardDp))
+                val exact = MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY)
+                super.onMeasure(exact, exact)
+            }
+        }.apply {
             orientation = VERTICAL
-            setPaddingRelative(dp(16), dp(10), dp(16), dp(6))
-            background = ripple(palette.card, 20)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            // Neutral test surface. Real folder/backdrop material must be verified by the host.
+            background = rounded(palette.card, 28)
+        }
+        private val big = mutableListOf<IconBinding>()
+        private val mini = mutableListOf<IconBinding>()
+        private lateinit var smallGrid: LinearLayout
+        private var binding = 0L
+
+        val container = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(board, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            addView(strip, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-            addView(open, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }
-        val wrapper = FrameLayout(context).apply {
-            setPadding(0, 0, 0, dp(12))
-            addView(card, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        init {
+            repeat(2) { r ->
+                val line = LinearLayout(context)
+                board.addView(line, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+                repeat(2) { col ->
+                    val item = ImageView(context).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setPadding(dp(5), dp(5), dp(5), dp(5))
+                        background = ripple(Color.TRANSPARENT, 12)
+                        isFocusable = true
+                    }
+                    val cell = FrameLayout(context)
+                    line.addView(cell, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                        if (col == 1) marginStart = dp(4)
+                    })
+                    cell.addView(item, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                    big += IconBinding(item)
+                    if (r == 1 && col == 1) {
+                        smallGrid = LinearLayout(context).apply {
+                            orientation = VERTICAL
+                            setPadding(dp(5), dp(5), dp(5), dp(5))
+                            background = ripple(Color.TRANSPARENT, 12)
+                            isFocusable = true
+                        }
+                        cell.addView(smallGrid, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                        repeat(2) {
+                            val lineSmall = LinearLayout(context)
+                            smallGrid.addView(lineSmall, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+                            repeat(2) {
+                                val thumb = ImageView(context).apply {
+                                    scaleType = ImageView.ScaleType.FIT_CENTER
+                                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                                    setPadding(dp(2), dp(2), dp(2), dp(2))
+                                }
+                                lineSmall.addView(thumb, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+                                mini += IconBinding(thumb)
+                            }
+                        }
+                    }
+                }
+            }
+            clear()
         }
-        return RowHolder(wrapper, null, null, preview, title, open).also { wrapper.tag = it }
+
+        fun clear() {
+            binding++
+            title.setOnClickListener(null)
+            title.text = null
+            title.contentDescription = null
+            smallGrid.setOnClickListener(null)
+            smallGrid.contentDescription = null
+            smallGrid.visibility = GONE
+            big.forEach { cell ->
+                cell.image.setOnClickListener(null)
+                cell.image.contentDescription = null
+                cell.image.visibility = INVISIBLE
+                cell.cancel()
+            }
+            mini.forEach { it.cancel(); it.image.visibility = INVISIBLE }
+        }
+
+        fun bind(group: Route3UiCategory, episode: Long) {
+            val snapshot = snapshot ?: return
+            val bound = binding
+            fun current() = attached && !disposed && generation == episode && binding == bound &&
+                this@Route3ContentPage.snapshot === snapshot && snapshot.category(group.key) === group
+            val open = OnClickListener { if (current()) expand(group) }
+            title.text = group.label
+            title.contentDescription = "${strings.viewAll} ${group.label}"
+            title.setOnClickListener(open)
+            Route3FolderTileLayout.cells(group).forEachIndexed { index, cell ->
+                when (cell) {
+                    is Route3FolderTileLayout.Cell.AppShortcut -> snapshot.byKey[cell.appKey]?.let { app ->
+                        val target = big[index]
+                        target.image.visibility = VISIBLE
+                        target.image.contentDescription = app.label
+                        target.image.setOnClickListener {
+                            if (current()) appPressed(app, Route3AppOrigin.CategoryPreview, group.key)
+                        }
+                        target.bind(app)
+                    }
+                    is Route3FolderTileLayout.Cell.OpenCategory -> {
+                        smallGrid.visibility = VISIBLE
+                        smallGrid.contentDescription = title.contentDescription
+                        smallGrid.setOnClickListener(open)
+                        mini.zip(cell.previewKeys).forEach { (target, key) ->
+                            snapshot.byKey[key]?.let { app ->
+                                target.image.visibility = VISIBLE
+                                target.bind(app)
+                            }
+                        }
+                    }
+                    Route3FolderTileLayout.Cell.Empty -> Unit
+                }
+            }
+        }
     }
 
     private fun copyIcon(icon: Drawable?): Drawable? = try {
