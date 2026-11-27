@@ -1,9 +1,11 @@
 package dev.roy.applibrary.lsp.route3.catalog
 
 import android.content.Context
+import android.content.res.Resources
 import android.os.Looper
 import android.os.UserHandle
 import android.view.View
+import dev.roy.applibrary.R
 import dev.roy.applibrary.lsp.route3.Route3AppLaunch
 import dev.roy.applibrary.lsp.route3.Route3PageHost
 import dev.roy.applibrary.lsp.route3.Route3Session
@@ -15,26 +17,7 @@ import dev.roy.applibrary.lsp.route3.ui.Route3ContentStrings
 import dev.roy.applibrary.lsp.route3.ui.Route3IconProvider
 import dev.roy.applibrary.lsp.route3.ui.Route3InsetPolicy
 import dev.roy.applibrary.lsp.route3.ui.Route3UiApp
-import dev.roy.applibrary.lsp.route3.ui.Route3UiCategory
 import dev.roy.applibrary.lsp.route3.ui.Route3UiSnapshot
-
-/** Maps current platform data to Shelf content, not to OEM classification or folder identifiers. */
-internal object Route3CatalogPresentation {
-    private enum class Group { CurrentProfile, OtherVisibleProfiles }
-
-    fun <T> ready(entries: List<T>, currentLabel: String, otherLabel: String,
-                  app: (T) -> Route3UiApp, inCurrentProfile: (T) -> Boolean): Route3UiSnapshot {
-        val current = mutableListOf<Any>()
-        val other = mutableListOf<Any>()
-        val apps = entries.map { entry ->
-            app(entry).also { (if (inCurrentProfile(entry)) current else other).add(it.key) }
-        }
-        return Route3UiSnapshot(apps, buildList {
-            if (current.isNotEmpty()) add(Route3UiCategory(Group.CurrentProfile, currentLabel, current))
-            if (other.isNotEmpty()) add(Route3UiCategory(Group.OtherVisibleProfiles, otherLabel, other))
-        })
-    }
-}
 
 /** One explicit, mounted page's directory binding. The supplied factory registers no launcher
  * hooks. It must use a UI-serial callback dispatcher and hold no Activity. No construction or
@@ -48,7 +31,20 @@ internal class Route3CatalogPageBinding(
     insetPolicy: Route3InsetPolicy = Route3InsetPolicy.ParentManaged,
     private var onPress: ((Route3AppLaunch.Tap<CatalogAppKey>, Route3AppPress) -> Unit)?,
 ) : Route3PageHost.Page<View>, AutoCloseable {
-    data class Labels(val current: String, val others: String, val empty: String, val reading: String, val unavailable: String)
+    class Labels(val empty: String, val reading: String, val unavailable: String, private val moduleResources: Resources) {
+        // The page can borrow the Launcher theme, but its string IDs belong to Shelf.
+        fun group(category: CatalogCategory): String = moduleResources.getString(when (category) {
+            CatalogCategory.Social -> R.string.route3_group_social
+            CatalogCategory.Media -> R.string.route3_group_media
+            CatalogCategory.Productivity -> R.string.route3_group_productivity
+            CatalogCategory.Navigation -> R.string.route3_group_navigation
+            CatalogCategory.News -> R.string.route3_group_news
+            CatalogCategory.Games -> R.string.route3_group_games
+            CatalogCategory.Accessibility -> R.string.route3_group_accessibility
+            CatalogCategory.Other -> R.string.route3_group_other
+            CatalogCategory.OtherProfiles -> R.string.route3_group_other_profiles
+        })
+    }
 
     private var repository: CatalogRepository? = null
     private var accepted: CatalogSnapshot? = null
@@ -116,8 +112,8 @@ internal class Route3CatalogPageBinding(
         checkMain()
         if (closed || repository?.isCurrent(snapshot) != true || accepted === snapshot) return
         val ready = if (snapshot.status == CatalogStatus.Ready) Route3CatalogPresentation.ready(
-            snapshot.entries, labels.current, labels.others,
-            app = { Route3UiApp(it.key, it.label) }, inCurrentProfile = { it.key.user == currentProfile },
+            snapshot.entries, labels::group, app = { Route3UiApp(it.key, it.label) },
+            categoryOf = CatalogEntry::category, inCurrentProfile = { it.key.user == currentProfile },
         ) else empty
         if (closed || repository?.isCurrent(snapshot) != true) return
         accepted = null

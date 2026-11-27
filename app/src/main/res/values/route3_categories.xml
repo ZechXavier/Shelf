@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="route3_group_social">Social</string>
+    <string name="route3_group_media">Photos and media</string>
+    <string name="route3_group_productivity">Productivity</string>
+    <string name="route3_group_navigation">Maps and navigation</string>
+    <string name="route3_group_news">News</string>
+    <string name="route3_group_games">Games</string>
+    <string name="route3_group_accessibility">Accessibility</string>
+    <string name="route3_group_other">Other apps</string>
+    <string name="route3_group_other_profiles">Other profiles</string>
+</resources>

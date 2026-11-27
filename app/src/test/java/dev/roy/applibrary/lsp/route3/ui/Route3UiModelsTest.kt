@@ -48,7 +48,7 @@ class Route3UiModelsTest {
     @Test fun invalidGroupsOrDuplicateKeysAreRejectedWithoutSilentClipping() {
         assertTrue(runCatching { Route3UiSnapshot(listOf(first, first), emptyList()) }.isFailure)
         assertTrue(runCatching { Route3UiSnapshot(listOf(first), listOf(Route3UiCategory("one", "One", listOf("unknown")))) }.isFailure)
-        assertTrue(runCatching { Route3UiSnapshot(listOf(first), List(3) { Route3UiCategory(it, "Group", listOf(first.key)) }) }.isFailure)
+        assertTrue(runCatching { Route3UiSnapshot(listOf(first), List(2) { Route3UiCategory("same", "Group", listOf(first.key)) }) }.isFailure)
         assertTrue(runCatching { Route3UiSnapshot(listOf(first), listOf(Route3UiCategory("one", "One", listOf(first.key, first.key)))) }.isFailure)
     }
 

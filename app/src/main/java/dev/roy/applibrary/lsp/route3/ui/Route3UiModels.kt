@@ -18,8 +18,8 @@ internal class Route3UiCategory(key: Any, label: String, appKeys: List<Any>) {
     val appKeys: List<Any> = Collections.unmodifiableList(ArrayList(appKeys))
 }
 
-/** At most two groups are intentionally supported by this prototype. Applications outside those
- * groups remain searchable. List structure is copied; callers retain ownership of Drawable data. */
+/** The owner supplies category order; ListView virtualizes the rows. Apps outside all groups
+ * remain searchable. List structure is copied; callers retain ownership of Drawable data. */
 internal class Route3UiSnapshot(apps: List<Route3UiApp>, categories: List<Route3UiCategory>) {
     val apps: List<Route3UiApp> = Collections.unmodifiableList(ArrayList(apps))
     val categories: List<Route3UiCategory> = Collections.unmodifiableList(ArrayList(categories))
@@ -27,7 +27,6 @@ internal class Route3UiSnapshot(apps: List<Route3UiApp>, categories: List<Route3
     private val searchLabels: List<String>
 
     init {
-        require(this.categories.size <= 2) { "Prototype supports at most two category groups" }
         require(this.apps.map { it.key }.toSet().size == this.apps.size) { "Duplicate app key" }
         require(this.categories.map { it.key }.toSet().size == this.categories.size) { "Duplicate category key" }
         byKey = this.apps.associateBy { it.key }

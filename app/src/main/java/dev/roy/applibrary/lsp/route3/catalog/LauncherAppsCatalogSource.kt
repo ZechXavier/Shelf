@@ -81,5 +81,6 @@ internal class LauncherAppsCatalogSource(
         component = info.componentName,
         user = info.user,
         label = info.label?.toString().orEmpty(),
+        category = CatalogCategory.fromPlatform(info.applicationInfo.category),
     )
 }

@@ -9,8 +9,8 @@ import java.util.Locale
 /** Stable identity for one native launcher component in one visible Android profile. */
 internal data class CatalogAppKey(val component: ComponentName, val user: UserHandle)
 
-internal data class CatalogActivityRecord(val component: ComponentName, val user: UserHandle, val label: String)
-internal data class CatalogEntry(val key: CatalogAppKey, val label: String)
+internal data class CatalogActivityRecord(val component: ComponentName, val user: UserHandle, val label: String, val category: CatalogCategory)
+internal data class CatalogEntry(val key: CatalogAppKey, val label: String, val category: CatalogCategory)
 
 internal enum class CatalogStatus { Ready, Empty, Unknown }
 internal enum class CatalogFailure { Security, Source, Lifecycle }
@@ -27,7 +27,7 @@ internal object CatalogProjection {
               activities: (UserHandle) -> Iterable<CatalogActivityRecord>, locale: Locale): CatalogSnapshot {
         val records = ordered(profiles, activities, CatalogActivityRecord::user,
             CatalogActivityRecord::component, ComponentName::flattenToString, ::displayLabel, locale)
-        val entries = records.map { CatalogEntry(CatalogAppKey(it.component, it.user), displayLabel(it)) }
+        val entries = records.map { CatalogEntry(CatalogAppKey(it.component, it.user), displayLabel(it), it.category) }
         return CatalogSnapshot(generation, if (entries.isEmpty()) CatalogStatus.Empty else CatalogStatus.Ready,
             Collections.unmodifiableList(entries))
     }

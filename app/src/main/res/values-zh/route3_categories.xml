@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="route3_group_social">社交</string>
+    <string name="route3_group_media">影像与影音</string>
+    <string name="route3_group_productivity">效率工具</string>
+    <string name="route3_group_navigation">地图与导航</string>
+    <string name="route3_group_news">新闻</string>
+    <string name="route3_group_games">游戏</string>
+    <string name="route3_group_accessibility">无障碍</string>
+    <string name="route3_group_other">其他应用</string>
+    <string name="route3_group_other_profiles">其他资料空间</string>
+</resources>
