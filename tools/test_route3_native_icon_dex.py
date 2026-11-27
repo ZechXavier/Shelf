@@ -1,6 +1,8 @@
 import unittest
 
-from check_route3_native_icon_dex import BASE, OPLUS, require_classes, require_layout
+from check_route3_native_icon_dex import (
+    BASE, OPLUS, WORKSPACE_FIELDS, WORKSPACE_GETTERS, require_classes, require_layout, require_workspace_source,
+)
 
 
 def tree(cls, mode, desktop=False):
@@ -35,3 +37,20 @@ class NativeIconContractTest(unittest.TestCase):
                 require_classes({key: (parent, {ctor: access}, {})})
         with self.assertRaisesRegex(ValueError, 'superclass'):
             require_classes({key: ('Landroid/widget/TextView;', {ctor: 0x10001}, {})})
+
+    def test_workspace_source_requires_exact_fields_and_getters(self):
+        classes = {}
+        for owner, field, typ, flags in WORKSPACE_FIELDS:
+            classes.setdefault(owner, (None, {}, {}))[2][field, typ] = flags
+        for owner, method, typ in WORKSPACE_GETTERS:
+            classes.setdefault(owner, (None, {}, {}))[1][method, '()' + typ] = 0x1
+        require_workspace_source(classes)
+        owner, field, typ, flags = WORKSPACE_FIELDS[0]
+        classes[owner][2][field, typ] = 0x1
+        with self.assertRaisesRegex(ValueError, 'mDisplay'):
+            require_workspace_source(classes)
+        classes[owner][2][field, typ] = flags
+        owner, method, typ = WORKSPACE_GETTERS[0]
+        classes[owner][1][method, '()' + typ] = 0x9
+        with self.assertRaisesRegex(ValueError, 'getShortcutsAndWidgets'):
+            require_workspace_source(classes)

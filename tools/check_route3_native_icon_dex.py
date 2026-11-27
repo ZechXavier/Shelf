@@ -91,6 +91,33 @@ def require_material_contract(classes):
         raise ValueError('OEM bitmap drawable no longer matches the inherited copy contract')
 
 
+WORKSPACE_FIELDS = (
+    ('Lcom/android/launcher3/BubbleTextView;', 'mDisplay', 'I', 0x14),
+    ('Lcom/android/launcher3/model/data/WorkspaceItemInfo;', 'intent', 'Landroid/content/Intent;', 0x1),
+    ('Lcom/android/launcher3/model/data/WorkspaceItemInfo;', 'status', 'I', 0x1),
+    ('Lcom/android/launcher3/model/data/ItemInfo;', 'itemType', 'I', 0x1),
+    ('Lcom/android/launcher3/model/data/ItemInfo;', 'container', 'I', 0x1),
+    ('Lcom/android/launcher3/model/data/ItemInfo;', 'user', 'Landroid/os/UserHandle;', 0x1),
+)
+WORKSPACE_GETTERS = (
+    ('Lcom/android/launcher3/CellLayout;', 'getShortcutsAndWidgets', 'Lcom/android/launcher3/ShortcutAndWidgetContainer;'),
+    ('Lcom/android/launcher3/BubbleTextView;', 'getIcon', 'Landroid/graphics/drawable/Drawable;'),
+    ('Lcom/android/launcher3/icons/FastBitmapDrawable;', 'getBitmap', 'Landroid/graphics/Bitmap;'),
+    ('Lcom/android/launcher3/icons/FastBitmapDrawable;', 'isDisabled', 'Z'),
+    ('Lcom/oplus/icons/OplusFastBitmapDrawable;', 'getBadge', 'Landroid/graphics/drawable/Drawable;'),
+    ('Lcom/oplus/icons/OplusFastBitmapDrawable;', 'getCoverDrawable', 'Lcom/oplus/icons/AbstractCoverDrawable;'),
+)
+
+
+def require_workspace_source(classes):
+    for owner, field, typ, flags in WORKSPACE_FIELDS:
+        if classes.get(owner, (None, {}, {}))[2].get((field, typ)) != flags:
+            raise ValueError(f'{owner}.{field}: invalid workspace field declaration')
+    for owner, method, typ in WORKSPACE_GETTERS:
+        if classes.get(owner, (None, {}, {}))[1].get((method, '()' + typ)) != 0x1:
+            raise ValueError(f'{owner}.{method}: invalid workspace getter declaration')
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('apk', type=Path)
@@ -104,6 +131,7 @@ def main():
                        for member in declarations(apk.read(name), typed_fields=True))
     require_classes(classes)
     require_material_contract(classes)
+    require_workspace_source(classes)
     for name in LAYOUTS:
         xml = subprocess.check_output([args.aapt2, 'dump', 'xmltree', '--file', f'res/layout/{name}.xml', str(args.apk)], text=True)
         require_layout(xml, name)
