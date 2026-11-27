@@ -29,8 +29,14 @@
 
 可复现结构校验：`python3 -B tools/check_route3_native_icon_dex.py --aapt2 <aapt2> <Launcher.apk>`。它核对三个布局的根类与 `iconDisplay`、桌面独有的壁纸／阴影属性、构造和扩展接口的声明；不将 DEX 声明等同于运行安全。
 
+## 真正的主题图标：来源比外层控件更重要
+
+`BubbleTextView.applyIconAndLabel` 使用原生 `ItemInfoWithIcon.newIcon(context, flags)`。源码确认该方法可能写回 `ItemInfoWithIcon.bitmap`：缺图时设低清占位，支持归档时还经 `LauncherIcons` 重算标志。**不能为 Shelf 在真实共享模型上主动调用这个方法**。低一层的 `BitmapInfo.newIcon` 根据标志和已有蒙版选择占位、`OplusFastBitmapDrawable` 或 `ThemedIconDrawable`；`applyFlags` 会按原生 badge/归档/工作资料/分身分支再次取资源或调用包管理器。所以它不是一个纯位图克隆，也不能用手选参数或其他 profiles 的图标冒充原生结果。
+
+本轮建立单样本接收合同：只接受从实际桌面绑定得到的完整组件＋资料身份，以及同一进程、窗口、目录、主题外观代次、显示与 density 的证据；不接受抽屉、系统默认位图、占位或未知来源。接收端只接管未发布的新产物，不保存原生 View 或 model；若解析期间代次变化、读取失败或重入，释放新产物，不碰原生对象。**采集和原生材料供给尚未接线**。下一步核对宿主现有绑定是否能供给干净、同配置的材料，不能就报「未证实」，不走伪造模型、重调工厂或换用默认图标的回退。不证明所有安装应用都已有可观察的原生桌面绑定位点。
+
 ## 与 ONEXT 将如何对照
 
 ONEXT 在原生 `all_apps` 环境里使用原生控件，证明这是有价值的视觉及操作基准，但不证明同一个组件在标准桌面新父级中也能独立工作。Shelf 不复制该抽屉容器、不交换 `mAppsView` 或原生 controller，不把路线三没实现的部分称作更稳定。
 
-下一步先核对**一个真实已解析的原生图标**，不直接接一整页。原生 `BubbleTextView.applyIconAndLabel` 调用 `ItemInfoWithIcon.newIcon(context, flags)`；先查这条解析链的主题、资料以及线程／缓存边界。已核对 `OplusFastBitmapDrawable` 基类的 `ConstantState` 构造默认返回 `FastBitmapDrawable` 而不是 OEM 子类，不能拿通用克隆或合成 `OplusFastBitmapDrawable(Bitmap)` 当已保真。需要验证一份由 Launcher 按当前主题解析、Shelf 独立持有的图标；不借用正在显示的桌面 View 或共享其可变 drawable，不写模型、不转发点击或拖动。只在有独立首次 Home 证据且可恢复的实验条件下验证实际挂载、退出和清理；当前没有运行验证，也不发新的近似视觉 APK。
+第一个运行验证仍只针对**一个真实已解析的原生图标**，不直接接一整页。`OplusFastBitmapDrawable` 基类的 `ConstantState` 构造默认返回 `FastBitmapDrawable`，不能拿通用克隆或合成 `OplusFastBitmapDrawable(Bitmap)` 当已保真。需要验证一份由 Launcher 按当前主题解析、Shelf 独立持有的图标；不借用正在显示的桌面 View 或共享的可变 drawable，不写模型、不转发点击或拖动。只在有独立首次 Home 证据且可恢复的实验条件下验证实际挂载、退出和清理；当前没有运行验证，也不发新的近似视觉 APK。

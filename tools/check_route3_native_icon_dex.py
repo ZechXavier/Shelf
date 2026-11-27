@@ -66,6 +66,31 @@ def require_classes(classes):
     ])
 
 
+def require_material_contract(classes):
+    model = 'Lcom/android/launcher3/model/data/ItemInfoWithIcon;'
+    bitmap = 'Lcom/android/launcher3/icons/BitmapInfo;'
+    fast = 'Lcom/android/launcher3/icons/FastBitmapDrawable;'
+    oplus = 'Lcom/oplus/icons/OplusFastBitmapDrawable;'
+    factory = ('newIcon', '(Landroid/content/Context;I)' + fast)
+    for owner, field, field_type, flags in (
+        (model, 'bitmap', bitmap, 0x1),
+        (bitmap, 'icon', 'Landroid/graphics/Bitmap;', 0x11),
+        (bitmap, 'badgeInfo', bitmap, 0x1),
+        (bitmap, 'flags', 'I', 0x1),
+        (bitmap, 'mUserHandle', 'Landroid/os/UserHandle;', 0x1),
+    ):
+        if classes.get(owner, (None, {}, {}))[2].get((field, field_type)) != flags:
+            raise ValueError(f'{owner}.{field}: unexpected material field or lifetime')
+    for owner, method, flags in ((model, factory, 0x1), (bitmap, factory, 0x1),
+                                  (bitmap, ('isNullOrLowRes', '()Z'), 0x11),
+                                  (fast, ('getConstantState', '()Landroid/graphics/drawable/Drawable$ConstantState;'), 0x11)):
+        if classes.get(owner, (None, {}, {}))[1].get(method) != flags:
+            raise ValueError(f'{owner}.{method[0]}: unexpected material factory declaration')
+    parent, methods, _ = classes.get(oplus, (None, {}, {}))
+    if parent != fast or any(name == 'newConstantState' for name, _ in methods):
+        raise ValueError('OEM bitmap drawable no longer matches the inherited copy contract')
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('apk', type=Path)
@@ -76,12 +101,13 @@ def main():
             raise ValueError('icon contract is pinned to the inspected Launcher 17.3.12 APK')
     with ZipFile(args.apk) as apk:
         classes = dict(member for name in apk.namelist() if re.fullmatch(r'classes(?:\d+)?\.dex', name)
-                       for member in declarations(apk.read(name)))
+                       for member in declarations(apk.read(name), typed_fields=True))
     require_classes(classes)
+    require_material_contract(classes)
     for name in LAYOUTS:
         xml = subprocess.check_output([args.aapt2, 'dump', 'xmltree', '--file', f'res/layout/{name}.xml', str(args.apk)], text=True)
         require_layout(xml, name)
-    print('OK: workspace/drawer icon layouts, context constructors and lifecycle signatures; not a runtime safety claim')
+    print('OK: native icon layouts, lifecycle signatures, and BitmapInfo material/copy declarations; not runtime verification')
 
 
 if __name__ == '__main__':
