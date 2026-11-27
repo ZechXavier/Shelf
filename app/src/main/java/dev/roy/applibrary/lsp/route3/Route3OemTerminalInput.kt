@@ -1,7 +1,9 @@
 package dev.roy.applibrary.lsp.route3
 
 import android.app.Activity
+import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import dev.roy.applibrary.lsp.common.TerminalGesture
@@ -19,9 +21,15 @@ internal class Route3OemTerminalInput private constructor(
 ) {
     private val decor = activity.window.decorView
     private val edge = WorkspaceEdgeRead(baseline.workspace)
+    private val handler = Handler(Looper.getMainLooper())
     private val observer = ViewConfiguration.get(activity).let { config ->
         Route3TerminalEntry(TerminalGesture(config.scaledTouchSlop.toFloat().coerceAtLeast(1f),
-            config.scaledMinimumFlingVelocity.toFloat().coerceAtLeast(1f)), session)
+            config.scaledMinimumFlingVelocity.toFloat().coerceAtLeast(1f)), session, SystemClock::uptimeMillis,
+            Route3TerminalEntry.Alarms { deadline, expire ->
+                val work = Runnable(expire)
+                if (handler.postAtTime(work, deadline)) Route3TerminalEntry.CancelAlarm { handler.removeCallbacks(work) }
+                else null
+            })
     }
 
     val pendingToken: Route3Session.Token? get() = observer.pendingToken
@@ -40,9 +48,9 @@ internal class Route3OemTerminalInput private constructor(
         return observer.dispatch(sample, { evidence(sample?.takeIf { it.action == TerminalGesture.Action.Down }) }, original)
     }
 
-    fun commitPrepared(token: Route3Session.Token, inputHandoffVerified: Boolean): Boolean {
+    fun commitPrepared(token: Route3Session.Token, inputHandoffVerified: Boolean, ready: () -> Boolean): Boolean {
         checkMain()
-        return observer.commitPrepared(token, inputHandoffVerified) { evidence() }
+        return observer.commitPrepared(token, inputHandoffVerified, ready) { evidence() }
     }
 
     private fun evidence(down: TerminalGesture.Sample? = null): TerminalGesture.Eligibility? {

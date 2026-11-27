@@ -9,8 +9,23 @@ import dev.roy.applibrary.lsp.common.TerminalGesture
 internal class Route3TerminalEntry(
     private val gesture: TerminalGesture,
     private val session: Route3Session,
+    private val clock: () -> Long,
+    private val alarms: Alarms,
+    private val handoffWindowMs: Long = 750L,
 ) {
-    private class Pending(val token: Route3Session.Token, val source: TerminalGesture.Eligibility)
+    fun interface CancelAlarm { fun cancel() }
+    fun interface Alarms {
+        /** UI-thread callback at or after the absolute deadline in the clock's time domain. */
+        fun at(deadline: Long, expire: () -> Unit): CancelAlarm?
+    }
+
+    private class Pending(val token: Route3Session.Token, val source: TerminalGesture.Eligibility,
+                          val started: Long, val deadline: Long) {
+        var alarm: CancelAlarm? = null
+        fun acceptsTime(now: Long) = now >= started && now < deadline
+    }
+
+    init { require(handoffWindowMs > 0) }
     private var pending: Pending? = null
     private var processing = false
     private var serial = 0L
@@ -43,7 +58,10 @@ internal class Route3TerminalEntry(
             }
             if (closed || serial != observed) return result
             optional {
-                if (sample?.action == TerminalGesture.Action.Down) cancelPending()
+                when (sample?.action) {
+                    TerminalGesture.Action.Down, TerminalGesture.Action.Cancel, TerminalGesture.Action.PointerChange -> cancelPending()
+                    else -> Unit
+                }
                 if (attempted || sample == null) return@optional
                 val stamp = when (sample.action) {
                     TerminalGesture.Action.Down, TerminalGesture.Action.Up -> eligibility()
@@ -53,38 +71,44 @@ internal class Route3TerminalEntry(
                 val qualified = gesture.observeAfterDispatch(sample, stamp?.takeIf { session.canAuthorizeEntry(it.window) }) ?: return@optional
                 attempted = true // Laboratory arm is one-shot, including refused preparation.
                 val source = qualified.eligibility
+                val started = clock()
+                if (started < 0 || started > Long.MAX_VALUE - handoffWindowMs) return@optional
                 val ticket = session.authorizeEntry(source.window) ?: return@optional
                 val token = session.begin(source.window, ticket, hostIdle = true) ?: return@optional
-                if (closed || serial != observed) session.cancel(token) else pending = Pending(token, source)
+                if (closed || serial != observed) session.cancel(token) else {
+                    arm(Pending(token, source, started, started + handoffWindowMs))
+                    if (closed || serial != observed) cancelPending()
+                }
             }
             return result
         } finally { processing = false }
     }
 
-    /** Invoke only after the attached Shelf preview has layout and the adapter confirmed the
-     * native terminal handoff. The later onCommitted callback must still verify the surface. */
-    fun commitPrepared(token: Route3Session.Token, inputHandoffVerified: Boolean, eligibility: () -> TerminalGesture.Eligibility?): Boolean {
+    /** Layout and terminal handoff are separate. A synchronous commit must complete before the
+     * deadline; the alarm is a cleanup trigger, not a substitute for checking the clock. */
+    fun commitPrepared(token: Route3Session.Token, inputHandoffVerified: Boolean,
+                       ready: () -> Boolean = { true }, eligibility: () -> TerminalGesture.Eligibility?): Boolean {
         val request = pending?.takeIf { it.token === token } ?: return false
         if (!inputHandoffVerified || closed || processing || session.phase != Route3Session.Phase.Preview || session.token !== token) return false
         val observed = serial
         processing = true
         try {
+            fun current() = request.acceptsTime(clock()) && !closed && serial == observed && pending === request && session.token === token
             var committed = false
+            var waitingForLayout = false
             optional {
-                fun stillEligible(): Boolean {
-                    val fresh = eligibility() ?: return false
-                    return !closed && serial == observed && pending === request && session.token === token && request.source.matches(fresh)
-                }
+                fun stillEligible() = current() && eligibility()?.let(request.source::matches) == true && current()
+                if (!current()) return@optional
+                waitingForLayout = !ready() && current()
+                if (waitingForLayout) return@optional
                 if (!stillEligible() || !session.preview(token, 1f) || !stillEligible()) return@optional
-                committed = session.commit(token)
+                committed = session.commit(token) && session.phase == Route3Session.Phase.Visible && current()
             }
-            if (!committed || closed || serial != observed) {
-                if (pending === request) pending = null
-                session.revokeEntry(token)
-                return false
-            }
-            if (session.phase == Route3Session.Phase.Visible) pending = null
-            return true
+            if (waitingForLayout) return false
+            if (pending === request) clear(request)
+            val kept = committed && !closed && serial == observed && session.token === token && session.phase == Route3Session.Phase.Visible
+            if (!kept) session.revokeEntry(token)
+            return kept
         } finally { processing = false }
     }
 
@@ -97,10 +121,44 @@ internal class Route3TerminalEntry(
         cancelPending()
     }
 
+    private fun arm(request: Pending) {
+        pending = request
+        if (!request.acceptsTime(clock())) {
+            cancelPending()
+            return
+        }
+        // Treat an early callback as invalid scheduling, not as an invitation to retry. A stale
+        // runnable cannot touch a new token even if the scheduler missed its cancellation.
+        val alarm = alarms.at(request.deadline) { if (pending === request) cancelPending() }
+        if (pending !== request) {
+            cancelAlarm(alarm)
+        } else if (alarm == null) {
+            cancelPending()
+        } else {
+            request.alarm = alarm
+            if (!request.acceptsTime(clock()) || session.token !== request.token) cancelPending()
+        }
+    }
+
+    private fun clear(request: Pending) {
+        pending = null
+        val alarm = request.alarm
+        request.alarm = null
+        cancelAlarm(alarm)
+    }
+
+    private fun cancelAlarm(alarm: CancelAlarm?) {
+        try { alarm?.cancel() } catch (failure: Exception) {
+            lastFailure = failure
+        } catch (failure: LinkageError) {
+            lastFailure = failure
+        }
+    }
+
     private fun cancelPending() {
         val request = pending ?: return
-        pending = null
-        session.cancel(request.token)
+        clear(request)
+        session.revokeEntry(request.token)
     }
 
     private inline fun optional(action: () -> Unit) {

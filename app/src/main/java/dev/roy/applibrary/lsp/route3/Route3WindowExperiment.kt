@@ -38,7 +38,7 @@ internal class Route3WindowExperiment private constructor(
     fun confirm(token: Route3Session.Token, inputHandoffVerified: Boolean): Boolean {
         checkMain()
         if (!stillArmed() || !inputHandoffVerified || input.pendingToken !== token) return false
-        return guarded(false) { pageHost.ready(token) && input.commitPrepared(token, true) }
+        return guarded(false) { input.commitPrepared(token, true) { stillArmed() && pageHost.ready(token) } }
     }
 
     /** Only an original current page click may call this. An active OEM overlay/IME means the

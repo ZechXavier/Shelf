@@ -28,7 +28,20 @@ class Route3TerminalEntryTest {
             override fun handleBack(token: Route3Session.Token) = Route3Session.Navigation.Native
         }
         val session = Route3Session(window, host).also { it.setEnabled(true) }
-        val entry = Route3TerminalEntry(TerminalGesture(10f, 800f), session)
+        var now = 1_000L
+        var alarm: (() -> Unit)? = null
+        var deadline: Long? = null
+        var refuseAlarm = false
+        var synchronousAlarm = false
+        var cancellations = 0
+        val entry = Route3TerminalEntry(TerminalGesture(10f, 800f), session, { now }, Route3TerminalEntry.Alarms { at, expire ->
+            deadline = at
+            if (refuseAlarm) null else {
+                alarm = expire
+                if (synchronousAlarm) expire()
+                Route3TerminalEntry.CancelAlarm { cancellations++; alarm = null }
+            }
+        })
 
         private fun afterPrepare(token: Route3Session.Token) {
             events += "prepare"
@@ -130,6 +143,77 @@ class Route3TerminalEntryTest {
         assertNull(f.session.token)
         f.swipe(300L)
         assertEquals(1, f.events.count { it == "prepare" })
+    }
+
+    @Test fun unconfirmedPreviewExpiresOnceWithoutRepeatingNativeInput() {
+        val f = Fixture(); f.home(); f.swipe()
+        val token = requireNotNull(f.entry.pendingToken)
+        assertEquals(1_750L, f.deadline)
+        val queued = requireNotNull(f.alarm)
+        f.now = 1_750L
+        queued(); queued()
+        assertNull(f.entry.pendingToken)
+        assertFalse(f.confirm(token))
+        assertEquals(1, f.cancellations)
+        assertEquals(3, f.events.count { it.startsWith("native:") })
+        assertEquals(listOf("cancel", "release:Cancelled"), f.events.takeLast(2))
+    }
+
+    @Test fun delayedAlarmDoesNotExtendConfirmationAndLayoutCanWaitWithinDeadline() {
+        val f = Fixture(); f.home(); f.swipe()
+        val token = requireNotNull(f.entry.pendingToken)
+        f.now = 1_749L
+        assertFalse(f.entry.commitPrepared(token, true, { false }) { f.stamp })
+        assertSame(token, f.entry.pendingToken)
+        f.now++
+        assertFalse(f.entry.commitPrepared(token, true, { error("expired layout read") }) { f.stamp })
+        assertNull(f.session.token)
+        assertNull(f.alarm)
+        assertFalse("commit" in f.events)
+    }
+
+    @Test fun commitThatRunsPastTheDeadlineCannotLeavePageVisible() {
+        val f = Fixture(); f.home(); f.swipe()
+        val token = requireNotNull(f.entry.pendingToken)
+        f.commitExtra = { f.now = 1_750L }
+        assertFalse(f.confirm(token))
+        assertNull(f.session.token)
+        assertNull(f.alarm)
+        assertEquals("release:Cancelled", f.events.last())
+    }
+
+    @Test fun successfulCommitClearsAlarmAndLateDeliveryDoesNotCloseIt() {
+        val f = Fixture(); f.home(); f.swipe()
+        val token = requireNotNull(f.entry.pendingToken)
+        val oldCallback = requireNotNull(f.alarm)
+        assertTrue(f.confirm(token))
+        f.now = 1_751L
+        oldCallback()
+        assertSame(token, f.session.token)
+        assertEquals(Route3Session.Phase.Visible, f.session.phase)
+        assertEquals(1, f.cancellations)
+    }
+
+    @Test fun schedulingRefusalAndSynchronousAlarmFailClosed() {
+        for (synchronous in listOf(false, true)) {
+            val f = Fixture(); f.home()
+            f.refuseAlarm = !synchronous
+            f.synchronousAlarm = synchronous
+            assertEquals(listOf(false, false, false), f.swipe())
+            assertNull(f.entry.pendingToken)
+            assertNull(f.session.token)
+            assertNull(f.alarm)
+            assertEquals(1, f.events.count { it == "release:Cancelled" })
+        }
+    }
+
+    @Test fun nativeCancelRevokesWaitingPreviewEvenWithTimeRemaining() {
+        val f = Fixture(); f.home(); f.swipe()
+        assertNotNull(f.entry.pendingToken)
+        assertTrue(f.event(Action.Cancel) { true })
+        assertNull(f.entry.pendingToken)
+        assertNull(f.alarm)
+        assertEquals(listOf("native:Cancel", "cancel", "release:Cancelled"), f.events.takeLast(3))
     }
 
     @Test fun eligibilityFaultDoesNotBreakOriginalResult() {
