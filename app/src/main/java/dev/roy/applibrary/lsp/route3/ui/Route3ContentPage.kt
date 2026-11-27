@@ -98,6 +98,7 @@ internal class Route3ContentPage(
     }
     private val adapter = ContentAdapter()
     private var snapshot = Route3UiSnapshot(emptyList(), emptyList())
+    private var catalogMessage: String? = null
     private var categoryKey: Any? = null
     private var searching = false
     private var suppressText = false
@@ -155,9 +156,11 @@ internal class Route3ContentPage(
         applySafePadding()
     }
 
-    fun submit(content: Route3UiSnapshot) {
+    fun submit(content: Route3UiSnapshot, catalogMessage: String? = null) {
         checkMain()
         check(!disposed) { "Page was disposed" }
+        require(catalogMessage == null || content.apps.isEmpty()) { "Unavailable catalog must not retain rows" }
+        this.catalogMessage = catalogMessage
         snapshot = content
         if (snapshot.category(categoryKey) == null) categoryKey = null
         render()
@@ -259,7 +262,11 @@ internal class Route3ContentPage(
         categoryTitle.visibility = if (group != null && !searching) VISIBLE else GONE
         categoryTitle.text = group?.label.orEmpty()
         leaveSearch.visibility = if (searching) VISIBLE else GONE
-        status.text = if (searching && attached) strings.loading else strings.empty
+        status.text = catalogMessage ?: if (searching && attached) strings.loading else strings.empty
+        if (catalogMessage != null) {
+            adapter.replace(emptyList())
+            return
+        }
         if (!searching) {
             adapter.replace(snapshot.rows(categoryKey, false, "").orEmpty())
             return

@@ -75,14 +75,23 @@ class CatalogRepositoryTest {
         val source = FakeSource(); val queue = QueueDispatcher(); val reports = mutableListOf<CatalogSnapshot>()
         val repo = CatalogRepository(source, queue, queue, { Locale.US }) { reports += it }
         queue.runWork()
-        val first = repo.snapshot.generation
+        val first = repo.snapshot
+        assertTrue(repo.isCurrent(first))
         repeat(5) { source.changed() }
         assertEquals(1, queue.work.size)
+        assertEquals(1, queue.posted.size)
+        assertFalse(repo.isCurrent(first))
         queue.runPosted()
-        assertTrue(reports.isEmpty())
+        val pending = reports.single()
+        assertEquals(CatalogStatus.Unknown, pending.status)
+        assertTrue(pending.entries.isEmpty())
+        assertTrue(repo.isCurrent(pending))
         queue.runWork(); queue.runPosted()
-        assertTrue(repo.snapshot.generation > first)
-        assertEquals(listOf(repo.snapshot), reports)
+        assertTrue(repo.snapshot.generation > first.generation)
+        assertEquals(pending.generation, repo.snapshot.generation)
+        assertFalse(repo.isCurrent(pending))
+        assertFalse(repo.isCurrent(repo.snapshot.copy()))
+        assertEquals(listOf(pending, repo.snapshot), reports)
     }
 
     @Test fun changeDuringEnumerationDiscardsOldReadAndSchedulesFreshGeneration() {
@@ -96,6 +105,30 @@ class CatalogRepositoryTest {
         queue.runWork(); queue.runPosted()
         assertEquals(CatalogStatus.Empty, repo.snapshot.status)
         assertEquals(listOf(repo.snapshot), reports)
+    }
+
+    @Test fun rejectedPublicationCanRecoverWithoutReplayingOldData() {
+        val source = FakeSource(); val queue = QueueDispatcher(); val reports = mutableListOf<CatalogSnapshot>()
+        var accept = false
+        val callbacks = object : CatalogDispatcher by queue {
+            override fun post(task: () -> Unit) = accept && queue.post(task)
+        }
+        val repo = CatalogRepository(source, queue, callbacks, { Locale.US }) { reports += it }
+        queue.runWork()
+        val first = repo.snapshot
+        assertTrue(reports.isEmpty())
+        accept = true
+        source.changed()
+        val pending = repo.snapshot
+        queue.runPosted()
+        assertEquals(listOf(pending), reports)
+        queue.runWork()
+        assertEquals(1, queue.posted.size)
+        repo.close()
+        queue.runPosted()
+        assertEquals(listOf(pending), reports)
+        assertFalse(repo.isCurrent(first))
+        assertFalse(repo.isCurrent(pending))
     }
 
     @Test fun closeInvalidatesQueuedWorkAndIsIdempotent() {

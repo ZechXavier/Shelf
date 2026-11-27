@@ -1,0 +1,123 @@
+package dev.roy.applibrary.lsp.route3.catalog
+
+import android.content.Context
+import android.os.Looper
+import android.os.UserHandle
+import dev.roy.applibrary.lsp.route3.ui.Route3AppPress
+import dev.roy.applibrary.lsp.route3.ui.Route3ContentCallbacks
+import dev.roy.applibrary.lsp.route3.ui.Route3ContentPage
+import dev.roy.applibrary.lsp.route3.ui.Route3ContentStrings
+import dev.roy.applibrary.lsp.route3.ui.Route3IconProvider
+import dev.roy.applibrary.lsp.route3.ui.Route3InsetPolicy
+import dev.roy.applibrary.lsp.route3.ui.Route3UiApp
+import dev.roy.applibrary.lsp.route3.ui.Route3UiCategory
+import dev.roy.applibrary.lsp.route3.ui.Route3UiSnapshot
+
+/** Maps current platform data to Shelf content, not to OEM classification or folder identifiers. */
+internal object Route3CatalogPresentation {
+    private enum class Group { CurrentProfile, OtherVisibleProfiles }
+
+    fun <T> ready(entries: List<T>, currentLabel: String, otherLabel: String,
+                  app: (T) -> Route3UiApp, inCurrentProfile: (T) -> Boolean): Route3UiSnapshot {
+        val current = mutableListOf<Any>()
+        val other = mutableListOf<Any>()
+        val apps = entries.map { entry ->
+            app(entry).also { (if (inCurrentProfile(entry)) current else other).add(it.key) }
+        }
+        return Route3UiSnapshot(apps, buildList {
+            if (current.isNotEmpty()) add(Route3UiCategory(Group.CurrentProfile, currentLabel, current))
+            if (other.isNotEmpty()) add(Route3UiCategory(Group.OtherVisibleProfiles, otherLabel, other))
+        })
+    }
+}
+
+/** One explicit, mounted page's directory binding. The supplied factory registers no launcher
+ * hooks. It must use a UI-serial callback dispatcher and hold no Activity. No construction or
+ * data query should happen during launcher startup; the owner decides when to create/close it. */
+internal class Route3CatalogPageBinding(
+    context: Context,
+    private val currentProfile: UserHandle,
+    strings: Route3ContentStrings,
+    private val labels: Labels,
+    icons: Route3IconProvider? = null,
+    insetPolicy: Route3InsetPolicy = Route3InsetPolicy.ParentManaged,
+    private var onPress: ((CatalogAppKey, Route3AppPress, CatalogSnapshot) -> Unit)?,
+) : AutoCloseable {
+    data class Labels(val current: String, val others: String, val empty: String, val reading: String, val unavailable: String)
+
+    private var repository: CatalogRepository? = null
+    private var accepted: CatalogSnapshot? = null
+    private var starting = false
+    private var closed = false
+    private val empty = Route3UiSnapshot(emptyList(), emptyList())
+
+    val page = Route3ContentPage(context, strings, object : Route3ContentCallbacks {
+        override fun onAppPressed(press: Route3AppPress) {
+            val key = press.key as? CatalogAppKey ?: return
+            val snapshot = accepted ?: return
+            if (closed || snapshot.status != CatalogStatus.Ready || repository?.isCurrent(snapshot) != true) return
+            // The page has already checked that the tapped row is part of its current render.
+            // A future system launch adapter must independently revalidate this component/user.
+            onPress?.invoke(key, press, snapshot)
+        }
+    }, icons, insetPolicy)
+
+    /** The binding acquires the repository only here. A synchronous notification during factory
+     * creation can be dropped: snapshot covers it after the repository has been installed. */
+    fun connect(factory: (CatalogSnapshotListener) -> CatalogRepository): Boolean {
+        checkMain()
+        if (closed || starting || repository != null) return false
+        starting = true
+        try {
+            page.submit(empty, labels.reading)
+            if (closed) return false
+            val acquired = factory(CatalogSnapshotListener(::applySnapshot))
+            if (closed) {
+                acquired.close()
+                return false
+            }
+            repository = acquired
+            applySnapshot(acquired.snapshot)
+            return !closed
+        } catch (_: Exception) {
+            accepted = null
+            repository?.close()
+            repository = null
+            if (!closed) page.submit(empty, labels.unavailable)
+            return false
+        } finally {
+            starting = false
+        }
+    }
+
+    private fun applySnapshot(snapshot: CatalogSnapshot) {
+        checkMain()
+        if (closed || repository?.isCurrent(snapshot) != true || accepted === snapshot) return
+        val ready = if (snapshot.status == CatalogStatus.Ready) Route3CatalogPresentation.ready(
+            snapshot.entries, labels.current, labels.others,
+            app = { Route3UiApp(it.key, it.label) }, inCurrentProfile = { it.key.user == currentProfile },
+        ) else empty
+        if (closed || repository?.isCurrent(snapshot) != true) return
+        accepted = null
+        val message = when (snapshot.status) {
+            CatalogStatus.Ready -> null
+            CatalogStatus.Empty -> labels.empty
+            CatalogStatus.Unknown -> if (snapshot.failure == null) labels.reading else labels.unavailable
+        }
+        page.submit(ready, message)
+        if (!closed && repository?.isCurrent(snapshot) == true) accepted = snapshot
+    }
+
+    override fun close() {
+        checkMain()
+        if (closed) return
+        closed = true
+        val old = repository
+        repository = null
+        accepted = null
+        onPress = null
+        try { old?.close() } finally { page.dispose() }
+    }
+
+    private fun checkMain() = check(Looper.myLooper() === Looper.getMainLooper())
+}

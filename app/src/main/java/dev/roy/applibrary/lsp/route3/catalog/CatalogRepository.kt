@@ -46,12 +46,18 @@ internal class CatalogRepository(
     private var latest = CatalogSnapshot(0, CatalogStatus.Unknown, emptyList())
     private var registration: CatalogRepositorySource.Registration? = null
     private var activeListener: CatalogSnapshotListener? = listener
+    private var delivery: Any? = null
 
     val snapshot: CatalogSnapshot
         get() = synchronized(lock) { latest }
 
     val lifecycle: State
         get() = synchronized(lock) { state }
+
+    /** The published handle expires immediately on a source change, not after enumeration. */
+    fun isCurrent(candidate: CatalogSnapshot): Boolean = synchronized(lock) {
+        state == State.Open && latest === candidate && generation == candidate.generation
+    }
 
     init {
         var observed = true
@@ -74,13 +80,16 @@ internal class CatalogRepository(
     fun refresh() {
         val shouldSchedule = synchronized(lock) {
             if (state != State.Open || registration == null) return
-            ++generation
+            // Old apps may no longer be visible. Publish an empty pending snapshot instead of
+            // leaving a previous profile's rows eligible during the new platform query.
+            latest = CatalogSnapshot(++generation, CatalogStatus.Unknown, emptyList())
             requested = true
             if (running) false else {
                 running = true
                 true
             }
         }
+        publishLatest()
         if (shouldSchedule) scheduleWorker()
     }
 
@@ -88,14 +97,13 @@ internal class CatalogRepository(
         try {
             worker.execute(::drainRefreshes)
         } catch (_: Exception) {
-            val failed = synchronized(lock) {
+            synchronized(lock) {
                 running = false
                 if (state != State.Open) return
-                ++generation
-                CatalogSnapshot(generation, CatalogStatus.Unknown, emptyList(), CatalogFailure.Source)
-                    .also { latest = it }
+                requested = false
+                latest = CatalogSnapshot(++generation, CatalogStatus.Unknown, emptyList(), CatalogFailure.Source)
             }
-            publish(failed)
+            publishLatest()
         }
     }
 
@@ -131,32 +139,44 @@ internal class CatalogRepository(
                     true
                 }
             }
-            if (accepted) publish(built)
+            if (accepted) publishLatest()
         }
     }
 
     private fun publishFailure(failure: CatalogFailure) {
-        val snapshot = synchronized(lock) {
+        synchronized(lock) {
             if (state != State.Open) return
-            ++generation
             requested = false
-            CatalogSnapshot(generation, CatalogStatus.Unknown, emptyList(), failure).also { latest = it }
+            latest = CatalogSnapshot(++generation, CatalogStatus.Unknown, emptyList(), failure)
         }
-        publish(snapshot)
+        publishLatest()
     }
 
-    private fun publish(snapshot: CatalogSnapshot) {
+    /** One queued publication reads the latest state when it runs. Bursts must not retain a
+     * series of obsolete application lists or get stuck on a rejected callback dispatcher. */
+    private fun publishLatest() {
+        val ticket = synchronized(lock) {
+            if (state != State.Open || delivery != null) return
+            Any().also { delivery = it }
+        }
+        var posted = false
         try {
-            callbacks.post {
-                val target = synchronized(lock) {
-                    activeListener.takeIf { state == State.Open && generation == snapshot.generation }
-                }
-                if (target != null) try { target.onSnapshot(snapshot) } catch (_: Exception) {
-                    // A consumer cannot break repository work or bring down its callback handler.
-                }
-            }
+            posted = callbacks.post { deliver(ticket) }
         } catch (_: Exception) {
             // Snapshot stays available for a later UI pull.
+        } finally {
+            if (!posted) synchronized(lock) { if (delivery === ticket) delivery = null }
+        }
+    }
+
+    private fun deliver(ticket: Any) {
+        val (target, snapshot) = synchronized(lock) {
+            if (delivery !== ticket || state != State.Open) return
+            delivery = null
+            (activeListener ?: return) to latest
+        }
+        if (isCurrent(snapshot)) try { target.onSnapshot(snapshot) } catch (_: Exception) {
+            // A consumer cannot break repository work or bring down its callback handler.
         }
     }
 
@@ -166,6 +186,7 @@ internal class CatalogRepository(
             state = State.Closing
             requested = false
             activeListener = null
+            delivery = null
             latest = CatalogSnapshot(++generation, CatalogStatus.Unknown, emptyList(), CatalogFailure.Lifecycle)
             registration.also { registration = null }
         }
