@@ -16,7 +16,7 @@ class Route2TerminalGestureTest {
     private class Fixture(rtl: Boolean = false) {
         val gesture = Route2TerminalGesture(slopPx = 10f, flingThresholdPxPerSecond = 500f)
         val eligible = Eligibility(EqualReference(1), EqualReference(2), 800L,
-            Bounds(10f, 20f, 1010f, 1000f), rtl)
+            Bounds(10f, 20f, 1010f, 1000f), rtl, 0L, Any())
         val down = Sample(Action.Down, 100L, 100L, 4, 4098, 7, 1, 500f, 500f)
         val move = down.copy(action = Action.Move, eventTime = 110L, x = if (rtl) 680f else 320f)
         val up = move.copy(action = Action.Up, eventTime = 120L, x = if (rtl) 760f else 240f)
@@ -43,6 +43,12 @@ class Route2TerminalGestureTest {
         assertNull(f.observe(f.down, invalid))
         assertNull(f.observe(f.move))
         assertNull(f.observe(f.up, invalid))
+    }
+
+    @Test fun restoredModeWithNewNativeIdentityDoesNotInheritGesture() {
+        val f = Fixture()
+        f.arm()
+        assertNull(f.observe(f.up, f.eligible.copy(modeIdentity = Any())))
     }
 
     @Test fun onlyTheTerminalEventYieldsOneCandidate() {

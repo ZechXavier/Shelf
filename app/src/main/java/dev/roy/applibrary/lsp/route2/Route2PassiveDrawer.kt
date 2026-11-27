@@ -48,7 +48,8 @@ internal class Route2PassiveDrawer(
                 val attempt = Route2DrawerCommit(host)
                 observation = attempt
                 val next = attempt.prepare(expectedWindow = qualified.eligibility.window,
-                    expectedSequence = qualified.eligibility.sequence) ?: return@sideEffect
+                    expectedSequence = qualified.eligibility.sequence,
+                    expectedModeIdentity = qualified.eligibility.modeIdentity) ?: return@sideEffect
                 request = next
                 if (delivery != seen) {
                     attempt.close()

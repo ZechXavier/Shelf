@@ -98,7 +98,7 @@ internal class Route2OemTerminalInput private constructor(
         if (screen < 0) return null
         val bounds = allowedBounds() ?: return null
         if (sample.action == Route2TerminalGesture.Action.Down && !nativeTouchIsSimple(sample.x, sample.y)) return null
-        return Route2TerminalGesture.Eligibility(e.window, host, screen.toLong(), bounds, rtl, e.sequence)
+        return Route2TerminalGesture.Eligibility(e.window, host, screen.toLong(), bounds, rtl, e.sequence, e.modeIdentity)
     }
 
     private fun allowedBounds(): Route2TerminalGesture.Bounds? {

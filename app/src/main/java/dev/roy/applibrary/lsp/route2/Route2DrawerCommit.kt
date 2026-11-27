@@ -87,7 +87,7 @@ internal class Route2DrawerCommit(private val host: Host) {
     }
 
     /** Capture fresh active NORMAL evidence without registering or requesting a transition. */
-    fun prepare(expectedWindow: Any? = null, expectedSequence: Long? = null): Request? {
+    fun prepare(expectedWindow: Any? = null, expectedSequence: Long? = null, expectedModeIdentity: Any? = null): Request? {
         if (phase != Phase.New) { fail(Failure.Reentry); return null }
         phase = Phase.Preparing
         val next = Request()
@@ -97,7 +97,8 @@ internal class Route2DrawerCommit(private val host: Host) {
         } catch (_: LinkageError) { fail(Failure.HostCall); return null }
         if (!matches(next) || phase != Phase.Preparing) return null
         if (!source(evidence) || (expectedWindow != null && evidence.window !== expectedWindow) ||
-            (expectedSequence != null && evidence.sequence != expectedSequence)) {
+            (expectedSequence != null && evidence.sequence != expectedSequence) ||
+            (expectedModeIdentity != null && evidence.modeIdentity !== expectedModeIdentity)) {
             fail(Failure.Precondition)
             return null
         }

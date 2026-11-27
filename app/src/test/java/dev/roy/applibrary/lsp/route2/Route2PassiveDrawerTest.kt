@@ -18,7 +18,7 @@ class Route2PassiveDrawerTest {
         var beforeEvidence: () -> Unit = {}
 
         fun stamp() = Route2TerminalGesture.Eligibility(originalWindow, this, 5L,
-            Route2TerminalGesture.Bounds(2f, 4f, 402f, 404f), false, sequence)
+            Route2TerminalGesture.Bounds(2f, 4f, 402f, 404f), false, sequence, mode)
         override fun evidence(): Route2DrawerCommit.Evidence {
             beforeEvidence()
             return Route2DrawerCommit.Evidence(window, surface, mode, Route2DrawerCommit.Mode.Drawer,
