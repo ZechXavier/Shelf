@@ -29,7 +29,7 @@ class Route2DrawerCommitTest {
             duringObserve?.invoke()
             return Registration { closes++; if (closeThrows) error("close failed") }
         }
-        override fun requestEnter(request: Request) { requests++; assertSame(this.request, request); duringRequest?.invoke() }
+        override fun requestEnter(request: Request) { requests++; assertSame(this.request, request); now = now.copy(sequence = now.sequence + 1); duringRequest?.invoke() }
         fun start(id: Any = attempt) {
             now = now.copy(state = NativeState.AllApps, stable = false)
             listener.started(Event(request, id, now))
@@ -88,7 +88,7 @@ class Route2DrawerCommitTest {
 
     @Test fun synchronousCallbacksWorkWithoutTrustingReturnValue() {
         val h=Fake(); val c=Route2DrawerCommit(h)
-        h.duringRequest={ h.start(); h.end(); assertEquals(Phase.Started,c.phase); assertEquals(0,h.closes) }
+        h.duringRequest={ h.start(); h.end(); assertEquals(Phase.Confirming,c.phase); assertEquals(0,h.closes) }
         h.run(c); assertEquals(Phase.Succeeded,c.phase); assertEquals(1,h.closes)
     }
 
@@ -157,6 +157,36 @@ class Route2DrawerCommitTest {
     @Test fun closureFailurePreventsSuccessAndIsNotRetried() {
         val h=Fake();val c=Route2DrawerCommit(h);h.run(c);h.closeThrows=true;h.start();h.end()
         assertEquals(Failure.HostCall,c.failure);assertEquals(1,h.closes);c.close();assertEquals(1,h.closes)
+    }
+
+    @Test fun invalidatedPageAfterObserverRegistrationRefusesRequestAndCloses() {
+        val h = Fake(); val c = Route2DrawerCommit(h); val token = requireNotNull(c.prepare())
+        assertFalse(c.commit(token, Terminal.EnterAfterOriginalReturned) { false })
+        assertEquals(0, h.requests)
+        assertEquals(1, h.closes)
+        assertEquals(Failure.Precondition, c.failure)
+    }
+
+    @Test fun newerNativeRequestInvalidatesCompletionEvenWithSameFinalSurface() {
+        val h = Fake(); val c = Route2DrawerCommit(h); h.run(c); h.start()
+        val old = h.now.copy(stable = true, actualViewVisible = true)
+        h.now = old.copy(sequence = old.sequence + 2)
+        h.listener.completed(Event(h.request, h.attempt, old), Completion.VerifiedSuccess)
+        assertEquals(Phase.Failed, c.phase)
+        assertEquals(Failure.Replaced, c.failure)
+        assertEquals(1, h.closes)
+    }
+
+    @Test fun reentrantCompletionWhileReadingEvidenceTerminatesOnce() {
+        val h = Fake(); val c = Route2DrawerCommit(h); h.run(c); h.start()
+        var nested = 0
+        h.duringRead = { nested++; h.duringRead = null; h.end() }
+        h.end()
+        assertEquals(1, nested)
+        assertEquals(Phase.Failed, c.phase)
+        assertEquals(Failure.NativeSequence, c.failure)
+        assertEquals(1, h.closes)
+        assertEquals(1, h.requests)
     }
 
     @Test fun failureReadingCurrentCompletionClosesWithoutThrowingIntoListener() {

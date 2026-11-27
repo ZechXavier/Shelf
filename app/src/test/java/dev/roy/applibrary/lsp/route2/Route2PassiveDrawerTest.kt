@@ -9,6 +9,7 @@ class Route2PassiveDrawerTest {
         private val originalWindow = Any()
         var window: Any = originalWindow
         var state = Route2DrawerCommit.NativeState.Normal
+        var sequence = 0L
         private val mode = Any()
         private val surface = NativeSurface(Any(), Any(), Any())
         private var listener: Route2DrawerCommit.Listener? = null
@@ -17,19 +18,19 @@ class Route2PassiveDrawerTest {
         var beforeEvidence: () -> Unit = {}
 
         fun stamp() = Route2TerminalGesture.Eligibility(originalWindow, this, 5L,
-            Route2TerminalGesture.Bounds(2f, 4f, 402f, 404f), false)
+            Route2TerminalGesture.Bounds(2f, 4f, 402f, 404f), false, sequence)
         override fun evidence(): Route2DrawerCommit.Evidence {
             beforeEvidence()
             return Route2DrawerCommit.Evidence(window, surface, mode, Route2DrawerCommit.Mode.Drawer,
                 state, stable = true, idle = true, activeWindow = true,
-                actualViewVisible = state == Route2DrawerCommit.NativeState.AllApps)
+                actualViewVisible = state == Route2DrawerCommit.NativeState.AllApps, sequence = sequence)
         }
         override fun observe(request: Route2DrawerCommit.Request, listener: Route2DrawerCommit.Listener): Route2DrawerCommit.Registration {
             calls += "observe"
             this.listener = listener
             return Route2DrawerCommit.Registration { calls += "close"; this.listener = null }
         }
-        override fun requestEnter(request: Route2DrawerCommit.Request) { calls += "request"; this.request = request }
+        override fun requestEnter(request: Route2DrawerCommit.Request) { calls += "request"; this.request = request; sequence++ }
         fun complete() {
             val active = request ?: return
             state = Route2DrawerCommit.NativeState.AllApps
@@ -78,6 +79,12 @@ class Route2PassiveDrawerTest {
         f.event(Action.Up) { f.host.window = Any(); false }
         assertFalse("request" in f.host.calls)
         assertEquals(Route2DrawerCommit.Failure.Precondition, f.experiment.failure)
+    }
+
+    @Test fun nativeNavigationAwayAndBackDuringUpNeverIssuesAnotherRequest() {
+        val f = Fixture(); f.event(Action.Down); f.event(Action.Move)
+        f.event(Action.Up) { f.host.sequence += 2; false }
+        assertFalse("request" in f.host.calls)
     }
 
     @Test fun nativeExceptionIsPreservedAndNoSubsequentRequestIsPossible() {

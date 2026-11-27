@@ -23,15 +23,18 @@ internal class Route2OemDrawerPort private constructor(
     private val windowToken = requireNotNull(decor.windowToken)
     private val ui = Handler(Looper.getMainLooper())
     private var watch: Watch? = null
+    private var registering = false
 
     override fun evidence(): Route2DrawerCommit.Evidence {
         checkMain()
+        val initialSequence = sequence()
         val currentManager = requireNotNull(api.getManager.invoke(activity))
         val container = api.getDrawer.invoke(activity) as View
         val controller = requireNotNull(api.getController.invoke(activity))
         val store = requireNotNull(api.getStore.invoke(container))
         val modeManager = requireNotNull(api.getModeManager.invoke(null))
-        val modeId = requireNotNull(api.currentMode.invoke(modeManager))
+        val modeId = requireNotNull(api.modeImplementation.get(modeManager))
+        val modeValue = requireNotNull(api.currentMode.invoke(modeManager))
         val mode = when {
             api.changingMode.invoke(modeManager) != false -> Route2DrawerCommit.Mode.Changing
             api.drawerMode.invoke(modeManager) == true && api.standardMode.invoke(modeManager) == false &&
@@ -56,7 +59,7 @@ internal class Route2OemDrawerPort private constructor(
             api.topOpen.invoke(null, activity) == null && api.attachedCategory.invoke(null, activity) == null &&
             api.searching.invoke(container) == false && api.colorMode.invoke(container) == false &&
             api.searchAnimating.invoke(container) == false && api.colorAnimating.invoke(container) == false
-        return Route2DrawerCommit.Evidence(
+        val result = Route2DrawerCommit.Evidence(
             window = windowToken, surface = NativeSurface(container, controller, store), modeIdentity = modeId,
             mode = mode, state = state,
             stable = state != Route2DrawerCommit.NativeState.Other && api.isStable.invoke(currentManager, rawState) == true,
@@ -65,15 +68,28 @@ internal class Route2OemDrawerPort private constructor(
             actualViewVisible = active && state == Route2DrawerCommit.NativeState.AllApps &&
                 api.expanded.invoke(controller) == true && container.isShown && container.alpha > 0f &&
                 container.screenVisibleRect() != null,
+            sequence = initialSequence,
         )
+        check(api.getManager.invoke(activity) === currentManager && api.getDrawer.invoke(activity) === container &&
+            api.getController.invoke(activity) === controller && api.getStore.invoke(container) === store &&
+            api.modeImplementation.get(modeManager) === modeId && api.currentMode.invoke(modeManager) === modeValue &&
+            api.getState.invoke(currentManager) === rawState && api.changingMode.invoke(modeManager) == false &&
+            sequence() == initialSequence)
+        return result
     }
 
     override fun observe(request: Route2DrawerCommit.Request, listener: Route2DrawerCommit.Listener): Route2DrawerCommit.Registration {
         checkMain()
-        check(watch == null)
-        val observation = Watch(request, listener, evidence())
-        watch = observation
-        return Route2DrawerCommit.Registration { observation.close() }
+        check(watch == null && !registering)
+        registering = true
+        try {
+            val observation = Watch(request, listener, evidence())
+            check(watch == null)
+            watch = observation
+            return Route2DrawerCommit.Registration { observation.close() }
+        } finally {
+            registering = false
+        }
     }
 
     override fun requestEnter(request: Route2DrawerCommit.Request) {
@@ -85,7 +101,8 @@ internal class Route2OemDrawerPort private constructor(
             now.modeIdentity === observing.source.modeIdentity && now.surface.hasSameIdentity(observing.source.surface))
         // The no-animation branch sends onAnimationEnd(null), with no request-owned animator.
         check(ValueAnimator.areAnimatorsEnabled())
-        observing.expectedSequence = sequence() + 1
+        check(now.sequence == observing.source.sequence && now.sequence != Long.MAX_VALUE && sequence() == now.sequence)
+        observing.expectedSequence = now.sequence + 1
         api.goToState.invoke(manager, api.allApps, true, 0L, observing.callbacks)
     }
 
@@ -186,6 +203,7 @@ internal class Route2OemDrawerPort private constructor(
         val searchAnimating = container.getMethod("searchBackgroundAnimationsRunning")
         val colorAnimating = container.getMethod("isEnterColorModeAnimationRunning")
         val expanded = controller.getMethod("isAllAppsExpanded")
+        val modeImplementation = modes.getDeclaredField("mAbsLauncherMode").apply { isAccessible = true }
         val getModeManager = modes.getMethod("getInstance")
         val currentMode = modes.getMethod("getCurLauncherMode")
         val changingMode = modes.getMethod("isChangingMode")

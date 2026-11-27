@@ -41,10 +41,11 @@ internal class Route2TerminalGesture(
         val settledEdgeId: Long,
         val bounds: Bounds,
         val rtl: Boolean,
+        val sequence: Long = 0L,
     ) {
         internal fun matches(current: Eligibility): Boolean =
             window === current.window && host === current.host && settledEdgeId == current.settledEdgeId &&
-                bounds == current.bounds && rtl == current.rtl
+                bounds == current.bounds && rtl == current.rtl && sequence == current.sequence
     }
 
     data class Sample(

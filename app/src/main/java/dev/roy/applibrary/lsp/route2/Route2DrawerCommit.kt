@@ -7,7 +7,7 @@ package dev.roy.applibrary.lsp.route2
 internal class Route2DrawerCommit(private val host: Host) {
     enum class Mode { Drawer, Standard, Changing, Unknown }
     enum class NativeState { Normal, AllApps, Other }
-    enum class Phase { New, Preparing, Prepared, Registering, Dispatching, Awaiting, Started, Succeeded, Failed }
+    enum class Phase { New, Preparing, Prepared, Registering, Dispatching, Awaiting, Started, Confirming, Succeeded, Failed }
     enum class Failure { Precondition, Reentry, Terminal, Replaced, HostCall, NativeCancelled, NativeSequence, Timeout, Closed }
     enum class Terminal { EnterAfterOriginalReturned, ExitAfterOriginalReturned, Cancelled }
 
@@ -23,6 +23,7 @@ internal class Route2DrawerCommit(private val host: Host) {
         val idle: Boolean,
         val activeWindow: Boolean,
         val actualViewVisible: Boolean,
+        val sequence: Long = 0,
     )
 
     /** `attempt` is the non-null native AnimatorSet identity attributed to this exact request.
@@ -66,7 +67,9 @@ internal class Route2DrawerCommit(private val host: Host) {
                 return
             }
             if (!same(event.evidence)) { fail(Failure.Replaced); return }
-            if (event.evidence.state != NativeState.AllApps) { fail(Failure.NativeSequence); return }
+            if (event.evidence.state != NativeState.AllApps || event.evidence.sequence != expectedSequence()) {
+                fail(Failure.NativeSequence); return
+            }
             attempt = event.attempt
             phase = Phase.Started
         }
@@ -77,12 +80,14 @@ internal class Route2DrawerCommit(private val host: Host) {
             if (completion != Completion.VerifiedSuccess) { fail(Failure.NativeSequence); return }
             if (phase != Phase.Started || attempt !== event.attempt) { fail(Failure.NativeSequence); return }
             if (!expanded(event.evidence)) { fail(Failure.Replaced); return }
+            // Mark before reading OEM state: a reentrant completion must never recursively confirm.
+            phase = Phase.Confirming
             confirm(event.request)
         }
     }
 
     /** Capture fresh active NORMAL evidence without registering or requesting a transition. */
-    fun prepare(expectedWindow: Any? = null): Request? {
+    fun prepare(expectedWindow: Any? = null, expectedSequence: Long? = null): Request? {
         if (phase != Phase.New) { fail(Failure.Reentry); return null }
         phase = Phase.Preparing
         val next = Request()
@@ -91,7 +96,8 @@ internal class Route2DrawerCommit(private val host: Host) {
             fail(Failure.HostCall); return null
         } catch (_: LinkageError) { fail(Failure.HostCall); return null }
         if (!matches(next) || phase != Phase.Preparing) return null
-        if (!source(evidence) || (expectedWindow != null && evidence.window !== expectedWindow)) {
+        if (!source(evidence) || (expectedWindow != null && evidence.window !== expectedWindow) ||
+            (expectedSequence != null && evidence.sequence != expectedSequence)) {
             fail(Failure.Precondition)
             return null
         }
@@ -100,8 +106,9 @@ internal class Route2DrawerCommit(private val host: Host) {
         return next
     }
 
-    /** True means the single native request was invoked, not that the drawer opened. */
-    fun commit(token: Request, terminal: Terminal): Boolean {
+    /** True means dispatch to the Host port was attempted. Host preflight may still refuse before
+     * calling OEM; only request-owned callbacks and postconditions can establish completion. */
+    fun commit(token: Request, terminal: Terminal, stillEligible: () -> Boolean = { true }): Boolean {
         if (request !== token || phase == Phase.Failed || phase == Phase.Succeeded) return false
         if (phase != Phase.Prepared) { fail(Failure.Reentry); return false }
         if (terminal != Terminal.EnterAfterOriginalReturned) { fail(Failure.Terminal); return false }
@@ -115,7 +122,10 @@ internal class Route2DrawerCommit(private val host: Host) {
                 return false
             }
             registration = acquired
-            if (!freshSource(token)) return false
+            if (!freshSource(token) || !stillEligible() || !freshSource(token)) {
+                fail(Failure.Precondition)
+                return false
+            }
             phase = Phase.Dispatching
             inRequest = true
             attempted = true
@@ -141,7 +151,7 @@ internal class Route2DrawerCommit(private val host: Host) {
     private fun freshSource(token: Request): Boolean {
         val evidence = host.evidence()
         if (!matches(token)) return false
-        if (!same(evidence) || !source(evidence)) { fail(Failure.Replaced); return false }
+        if (!same(evidence) || !source(evidence) || evidence.sequence != original?.sequence) { fail(Failure.Replaced); return false }
         return true
     }
 
@@ -150,7 +160,7 @@ internal class Route2DrawerCommit(private val host: Host) {
         val evidence = try { host.evidence() } catch (_: Exception) {
             fail(Failure.HostCall); return
         } catch (_: LinkageError) { fail(Failure.HostCall); return }
-        if (!matches(token)) return
+        if (!matches(token) || phase != Phase.Confirming) return
         if (!expanded(evidence)) { fail(Failure.Replaced); return }
         if (inRequest) { pendingSuccess = true; return }
         finish(null)
@@ -162,7 +172,9 @@ internal class Route2DrawerCommit(private val host: Host) {
         e.window === it.window && e.surface.hasSameIdentity(it.surface) &&
             e.modeIdentity === it.modeIdentity && e.mode == Mode.Drawer && e.activeWindow
     } == true
-    private fun expanded(e: Evidence) = same(e) && e.state == NativeState.AllApps && e.stable && e.idle && e.actualViewVisible
+    private fun expectedSequence(): Long? = original?.sequence?.let { if (it == Long.MAX_VALUE) null else it + 1 }
+    private fun expanded(e: Evidence) = same(e) && e.sequence == expectedSequence() &&
+        e.state == NativeState.AllApps && e.stable && e.idle && e.actualViewVisible
     private fun matches(token: Request) = request === token && phase != Phase.Failed && phase != Phase.Succeeded
     private fun fail(reason: Failure) {
         if (phase == Phase.Succeeded || phase == Phase.Failed) return

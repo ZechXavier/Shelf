@@ -47,12 +47,16 @@ internal class Route2PassiveDrawer(
                 armed = false // Reentrant or subsequent input can never authorize a second call.
                 val attempt = Route2DrawerCommit(host)
                 observation = attempt
-                val next = attempt.prepare(expectedWindow = qualified.eligibility.window) ?: return@sideEffect
+                val next = attempt.prepare(expectedWindow = qualified.eligibility.window,
+                    expectedSequence = qualified.eligibility.sequence) ?: return@sideEffect
                 request = next
                 if (delivery != seen) {
                     attempt.close()
                 } else {
-                    attempt.commit(next, Route2DrawerCommit.Terminal.EnterAfterOriginalReturned)
+                    attempt.commit(next, Route2DrawerCommit.Terminal.EnterAfterOriginalReturned) {
+                        val fresh = eligibility()
+                        delivery == seen && fresh != null && qualified.eligibility.matches(fresh)
+                    }
                 }
             }
             return result
