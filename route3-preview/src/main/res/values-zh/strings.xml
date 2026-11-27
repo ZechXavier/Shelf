@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="preview_name">Shelf 预览</string>
+    <string name="preview_title">应用资源库</string>
+    <string name="preview_description">路线三独立预览 · 仅示例应用</string>
+    <string name="search_hint">搜索示例应用</string>
+    <string name="exit_search">取消</string>
+    <string name="back_to_categories">返回分类</string>
+    <string name="empty">没有匹配的示例应用</string>
+    <string name="loading">正在搜索…</string>
+    <string name="view_all">查看全部</string>
+    <string name="selected">%1$s · 仅预览</string>
+    <string name="utilities">日常工具</string>
+    <string name="media">影音与创作</string>
+    <string name="calendar">日历</string>
+    <string name="notes">便签</string>
+    <string name="clock">时钟</string>
+    <string name="files">文件</string>
+    <string name="settings_sample">设置</string>
+    <string name="photos">相册</string>
+    <string name="music">音乐</string>
+    <string name="video">视频</string>
+    <string name="recorder">录音</string>
+    <string name="camera">相机</string>
+</resources>

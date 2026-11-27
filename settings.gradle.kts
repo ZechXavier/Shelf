@@ -14,3 +14,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = "app-library"
 include(":app")
+if (providers.gradleProperty("shelfRoute3Preview").orNull == "true") {
+    include(":route3-preview")
+}

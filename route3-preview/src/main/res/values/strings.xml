@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="preview_name">Shelf Preview</string>
+    <string name="preview_title">App Library</string>
+    <string name="preview_description">Route 3 preview · Sample apps only</string>
+    <string name="search_hint">Search sample apps</string>
+    <string name="exit_search">Cancel</string>
+    <string name="back_to_categories">Categories</string>
+    <string name="empty">No matching sample apps</string>
+    <string name="loading">Searching…</string>
+    <string name="view_all">View all</string>
+    <string name="selected">%1$s · preview only</string>
+    <string name="utilities">Utilities</string>
+    <string name="media">Media</string>
+    <string name="calendar">Calendar</string>
+    <string name="notes">Notes</string>
+    <string name="clock">Clock</string>
+    <string name="files">Files</string>
+    <string name="settings_sample">Settings</string>
+    <string name="photos">Photos</string>
+    <string name="music">Music</string>
+    <string name="video">Video</string>
+    <string name="recorder">Recorder</string>
+    <string name="camera">Camera</string>
+</resources>
