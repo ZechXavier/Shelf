@@ -50,6 +50,18 @@ internal class Route3CatalogPageBinding(
     private var starting = false
     private var closed = false
     private val empty = Route3UiSnapshot(emptyList(), emptyList())
+    private class IconScope(val snapshot: CatalogSnapshot, val keys: Set<CatalogAppKey>)
+    private var iconScope: IconScope? = null
+    private val platformIcons = if (icons == null) Route3PlatformIcons(context) { key ->
+        val scope = iconScope
+        val source = repository
+        if (closed || scope == null || source == null || key !in scope.keys) null
+        else {
+            val expected = scope.snapshot
+            val check = { source.isCurrent(expected) }
+            check
+        }
+    } else null
 
     val page = Route3ContentPage(context, strings, object : Route3ContentCallbacks {
         override fun onAppPressed(press: Route3AppPress) {
@@ -60,7 +72,7 @@ internal class Route3CatalogPageBinding(
             // A future system launch adapter must independently revalidate this component/user.
             onPress?.invoke(key, press, snapshot)
         }
-    }, icons, insetPolicy)
+    }, icons ?: platformIcons, insetPolicy)
 
     /** The binding acquires the repository only here. A synchronous notification during factory
      * creation can be dropped: snapshot covers it after the repository has been installed. */
@@ -81,6 +93,7 @@ internal class Route3CatalogPageBinding(
             return !closed
         } catch (_: Exception) {
             accepted = null
+            iconScope = null
             repository?.close()
             repository = null
             if (!closed) page.submit(empty, labels.unavailable)
@@ -104,6 +117,7 @@ internal class Route3CatalogPageBinding(
             CatalogStatus.Empty -> labels.empty
             CatalogStatus.Unknown -> if (snapshot.failure == null) labels.reading else labels.unavailable
         }
+        iconScope = if (snapshot.status == CatalogStatus.Ready) IconScope(snapshot, snapshot.entries.mapTo(HashSet()) { it.key }) else null
         page.submit(ready, message)
         if (!closed && repository?.isCurrent(snapshot) == true) accepted = snapshot
     }
@@ -115,8 +129,11 @@ internal class Route3CatalogPageBinding(
         val old = repository
         repository = null
         accepted = null
+        iconScope = null
         onPress = null
-        try { old?.close() } finally { page.dispose() }
+        try { old?.close() } finally {
+            try { page.dispose() } finally { platformIcons?.close() }
+        }
     }
 
     private fun checkMain() = check(Looper.myLooper() === Looper.getMainLooper())

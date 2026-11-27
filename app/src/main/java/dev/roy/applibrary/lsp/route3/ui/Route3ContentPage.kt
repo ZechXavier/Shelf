@@ -329,13 +329,16 @@ internal class Route3ContentPage(
             val handle = try {
                 provider.request(app.key) { drawable ->
                     if (!firstDelivery.compareAndSet(false, true)) return@request
-                    ui.post {
+                    val delivery = Runnable {
                         if (serial == version && !disposed && attached && generation == episode) {
                             image.setImageDrawable(copyIcon(drawable))
                             request = null
                             pendingIcons.remove(this)
                         }
                     }
+                    // A provider may have just validated a platform snapshot on this UI turn.
+                    // Do not defer an already-main-thread result past another invalidation.
+                    if (Looper.myLooper() === Looper.getMainLooper()) delivery.run() else ui.post(delivery)
                 }
             } catch (_: Exception) {
                 pendingIcons.remove(this)
