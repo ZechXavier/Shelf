@@ -16,6 +16,7 @@ import dev.roy.applibrary.lsp.route3.ui.Route3ContentPage
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentStrings
 import dev.roy.applibrary.lsp.route3.ui.Route3IconProvider
 import dev.roy.applibrary.lsp.route3.ui.Route3InsetPolicy
+import dev.roy.applibrary.lsp.route3.ui.Route3NativeColors
 import dev.roy.applibrary.lsp.route3.ui.Route3UiApp
 import dev.roy.applibrary.lsp.route3.ui.Route3UiSnapshot
 
@@ -29,6 +30,7 @@ internal class Route3CatalogPageBinding(
     private val labels: Labels,
     icons: Route3IconProvider? = null,
     insetPolicy: Route3InsetPolicy = Route3InsetPolicy.ParentManaged,
+    nativeColors: Route3NativeColors? = null,
     private var onPress: ((Route3AppLaunch.Tap<CatalogAppKey>, Route3AppPress) -> Unit)?,
 ) : Route3PageHost.Page<View>, AutoCloseable {
     class Labels(val empty: String, val reading: String, val unavailable: String, private val moduleResources: Resources) {
@@ -77,7 +79,7 @@ internal class Route3CatalogPageBinding(
             // The receiver may handle only this click, not save it as a deferred launch request.
             try { onPress?.invoke(tap, press) } finally { tap.takeAuthority() }
         }
-    }, icons ?: platformIcons, insetPolicy)
+    }, icons ?: platformIcons, insetPolicy, nativeColors)
 
     /** The binding acquires the repository only here. A synchronous notification during factory
      * creation can be dropped: snapshot covers it after the repository has been installed. */

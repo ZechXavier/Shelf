@@ -2,6 +2,7 @@ package dev.roy.applibrary.lsp.route3.ui
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -39,24 +40,25 @@ internal class Route3ContentPage(
     private var callbacks: Route3ContentCallbacks?,
     private var icons: Route3IconProvider? = null,
     private val insetPolicy: Route3InsetPolicy = Route3InsetPolicy.ParentManaged,
+    nativeColors: Route3NativeColors? = null,
 ) : LinearLayout(context) {
     private val ui = Handler(Looper.getMainLooper())
-    private val primary = themeColor(android.R.attr.textColorPrimary, Color.BLACK)
-    private val secondary = themeColor(android.R.attr.textColorSecondary, Color.DKGRAY)
-    private val backgroundColor = themeColor(android.R.attr.colorBackground, Color.WHITE)
-    private val accent = themeColor(android.R.attr.colorAccent, primary)
-    private val cardColor = blend(backgroundColor, primary, 0.045f)
-    private val rippleColor = themeColor(android.R.attr.colorControlHighlight, blend(backgroundColor, primary, 0.15f))
-    private val back = Button(context).apply {
+    private val palette = Route3Palette.resolve(
+        dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
+        surface = themeColor(android.R.attr.colorBackground), text = themeColor(android.R.attr.textColorPrimary),
+        secondary = themeColor(android.R.attr.textColorSecondary), action = themeColor(android.R.attr.colorAccent),
+        highlight = themeColor(android.R.attr.colorControlHighlight), native = nativeColors,
+    )
+    private val back = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
         text = strings.backToCategories
-        setTextColor(accent)
+        setTextColor(palette.action)
         minimumHeight = dp(48)
         visibility = GONE
         setOnClickListener { collapseCategory() }
     }
     private val categoryTitle = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
-        setTextColor(primary)
+        setTextColor(palette.text)
         isAccessibilityHeading = true
         visibility = GONE
         setPaddingRelative(dp(4), dp(4), dp(4), dp(12))
@@ -67,16 +69,16 @@ internal class Route3ContentPage(
         setSingleLine(true)
         inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        setTextColor(primary)
-        setHintTextColor(secondary)
+        setTextColor(palette.text)
+        setHintTextColor(palette.secondary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         setPaddingRelative(dp(16), dp(8), dp(16), dp(8))
         minHeight = dp(52)
-        background = rounded(cardColor, 24)
+        background = rounded(palette.search, 24)
     }
-    private val leaveSearch = Button(context).apply {
+    private val leaveSearch = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
         text = strings.exitSearch
-        setTextColor(accent)
+        setTextColor(palette.action)
         minimumHeight = dp(48)
         visibility = GONE
         setOnClickListener { exitSearch() }
@@ -89,7 +91,7 @@ internal class Route3ContentPage(
         descendantFocusability = FOCUS_AFTER_DESCENDANTS
     }
     private val status = TextView(context).apply {
-        setTextColor(secondary)
+        setTextColor(palette.secondary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         gravity = Gravity.CENTER
         setPadding(dp(24), dp(24), dp(24), dp(24))
@@ -118,7 +120,7 @@ internal class Route3ContentPage(
         checkMain()
         orientation = VERTICAL
         isFocusableInTouchMode = true
-        setBackgroundColor(backgroundColor)
+        setBackgroundColor(palette.surface)
         val searchRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -423,16 +425,16 @@ internal class Route3ContentPage(
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val label = TextView(context).apply {
-            setTextColor(primary)
+            setTextColor(palette.text)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             maxLines = 2
         }
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(76)
-            setPaddingRelative(dp(12), dp(10), dp(12), dp(10))
-            background = ripple(backgroundColor, 16)
+            minimumHeight = dp(64)
+            setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
+            background = ripple(palette.surface, 16)
             isFocusable = true
             addView(icon, LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(16) })
             addView(label, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -442,13 +444,13 @@ internal class Route3ContentPage(
 
     private fun categoryRow(): RowHolder {
         val title = TextView(context).apply {
-            setTextColor(primary)
+            setTextColor(palette.text)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
             isAccessibilityHeading = true
         }
-        val open = Button(context).apply {
+        val open = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
             text = strings.viewAll
-            setTextColor(accent)
+            setTextColor(palette.action)
             minimumHeight = dp(48)
         }
         val strip = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -456,16 +458,16 @@ internal class Route3ContentPage(
             val icon = ImageView(context).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setPadding(dp(8), dp(4), dp(8), dp(4))
-                background = ripple(cardColor, 12)
+                background = ripple(palette.card, 12)
                 isFocusable = true
             }
-            strip.addView(icon, LayoutParams(0, dp(64), 1f))
+            strip.addView(icon, LayoutParams(0, dp(56), 1f))
             IconBinding(icon)
         }
         val card = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPaddingRelative(dp(16), dp(12), dp(16), dp(12))
-            background = ripple(cardColor, 20)
+            setPaddingRelative(dp(16), dp(10), dp(16), dp(6))
+            background = ripple(palette.card, 20)
             addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(strip, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
             addView(open, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
@@ -481,16 +483,11 @@ internal class Route3ContentPage(
         icon?.constantState?.newDrawable(resources)?.mutate() ?: icon
     } catch (_: Exception) { null }
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
-    private fun ripple(color: Int, radius: Int) = RippleDrawable(ColorStateList.valueOf(rippleColor), rounded(color, radius), rounded(Color.WHITE, radius))
-    private fun themeColor(attribute: Int, fallback: Int): Int {
+    private fun ripple(color: Int, radius: Int) = RippleDrawable(ColorStateList.valueOf(palette.highlight), rounded(color, radius), rounded(Color.WHITE, radius))
+    private fun themeColor(attribute: Int): Int? = try {
         val array = context.obtainStyledAttributes(intArrayOf(attribute))
-        return try { array.getColor(0, fallback) } finally { array.recycle() }
-    }
-    private fun blend(base: Int, foreground: Int, fraction: Float): Int = Color.rgb(
-        (Color.red(base) * (1-fraction) + Color.red(foreground) * fraction).toInt(),
-        (Color.green(base) * (1-fraction) + Color.green(foreground) * fraction).toInt(),
-        (Color.blue(base) * (1-fraction) + Color.blue(foreground) * fraction).toInt(),
-    )
+        try { if (array.hasValue(0)) array.getColor(0, Color.TRANSPARENT) else null } finally { array.recycle() }
+    } catch (_: RuntimeException) { null }
     private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
     private fun checkMain() = check(Looper.myLooper() === Looper.getMainLooper()) { "UI thread required" }
 }

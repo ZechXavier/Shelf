@@ -6,6 +6,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import dev.roy.applibrary.lsp.route3.catalog.CatalogAppKey
+import dev.roy.applibrary.lsp.route3.ui.Route3NativeColors
 
 /** Uninstalled composition for one externally verified, explicitly armed lab window. Caller must
  * deliver lifecycle and input observation; never invoke this from default launcher startup. */
@@ -94,7 +95,7 @@ internal class Route3WindowExperiment private constructor(
         // launcher API alone does not prove ColorOS's pre-launch checks were preserved.
         fun armForLab(activity: Activity, permit: Route3LabArm.Permit,
                       verifiedLaunchPort: Route3AppLaunch.Port<CatalogAppKey>? = null,
-                      createPage: (Route3Session.Token) -> Route3PageHost.Page<View>): Route3WindowExperiment? {
+                      createPage: (Route3Session.Token, Route3NativeColors?) -> Route3PageHost.Page<View>): Route3WindowExperiment? {
             checkMain()
             val decor = activity.window.decorView
             val window = decor.windowToken ?: return null
@@ -120,7 +121,7 @@ internal class Route3WindowExperiment private constructor(
                     override fun commitAfterHandoff(ticket: Route3SurfaceLease.Ticket) = surface.commit(ticket, inputHandoffVerified = true)
                     override fun unmount(ticket: Route3SurfaceLease.Ticket) = surface.unmount(ticket)
                     override fun dispose() = surface.dispose()
-                }, createPage)
+                }) { token -> createPage(token, Route3ColorOsPaletteRead.read(activity)) }
                 val session = pageHost.session
                 session.setEnabled(true)
                 if (stillArmed() && session.onFirstHomePresented(window)) {
