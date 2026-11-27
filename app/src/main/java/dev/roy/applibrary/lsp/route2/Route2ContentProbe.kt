@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import dev.roy.applibrary.lsp.screenVisibleRect
 import java.lang.reflect.Method
 import java.lang.reflect.Field
 
@@ -41,10 +42,88 @@ internal class Route2ContentProbe private constructor(
             val bound = rv != null && holder != null && ancestorOf(c, rv) && adapter != null &&
                 holderRecycler.get(holder) === rv && holderAdapter.get(holder) === adapter &&
                 model != null && categoryModel.invoke(c) === model
-            Snapshot(true, work.invoke(c) == true, expectsCategory.invoke(c) == true, page.invoke(c) as Int,
+            val snapshot = Snapshot(true, work.invoke(c) == true, expectsCategory.invoke(c) == true, page.invoke(c) as Int,
                 bound, bound && rv!!.isAttachedToWindow && rv.isLaidOut && !rv.isLayoutRequested,
                 searching.invoke(c) == true, color.invoke(c) == true, rv, adapter, holder, model)
+            if (appsView.invoke(activity) !== c || controller.invoke(activity) !== original.controller ||
+                store.invoke(c) !== original.store) return@runCatching null
+            snapshot
         }.getOrNull()
+    }
+
+    /** Called only at bounded recording checkpoints. No tab change, layout, or store update. */
+    fun categoryEvidence(before: Snapshot, stableExpanded: () -> Boolean): Route2CategoryEvidence.Report {
+        fun describe(s: Snapshot, stable: Boolean = false, selected: Boolean = false, geometry: Boolean = false,
+                     data: Route2CategoryEvidence.Data = Route2CategoryEvidence.Data.NotInspected) =
+            Route2CategoryEvidence.summarize(Route2CategoryEvidence.Input(s.sameOwner, s.workTabs, s.categoryAllowed,
+                s.categoryBound, s.categoryLaidOut, stable, selected, geometry, data))
+
+        if (!before.sameOwner || before.workTabs || !before.categoryAllowed || !before.categoryBound) return describe(before)
+        return try {
+            if (!stableExpanded() || before.searching || before.colorMode) return describe(before)
+            val model = requireNotNull(before.categoryModel)
+            val items = zeroArg(model.javaClass, "getCategoryAdapterItems")
+            val rows = items.invoke(model) as List<*>
+            val reader = Route2StoredCandidate.Reader(requireNotNull(model.javaClass.classLoader), original.store)
+            val scan = reader.scan(rows, original.store)
+            val verified = scan.evidence?.let { reader.valid(it, rows, original.store) } == true
+            val after = read() ?: return Route2CategoryEvidence.summarize(null)
+            if (!sameBinding(before, after) || items.invoke(model) !== rows) {
+                return describe(after.copy(sameOwner = false))
+            }
+            if (!stableExpanded() || after.searching || after.colorMode) return describe(after)
+            val selected = settledCategory(after)
+            val geometry = selected && visibleCategoryGeometry(after)
+            val final = read() ?: return Route2CategoryEvidence.summarize(null)
+            if (!sameBinding(after, final) || final.searching || final.colorMode || !stableExpanded()) {
+                return Route2CategoryEvidence.summarize(null)
+            }
+            val data = when (scan.result) {
+                Route2StoredCandidate.Result.Present -> if (verified &&
+                    reader.valid(requireNotNull(scan.evidence), rows, original.store)) Route2CategoryEvidence.Data.Candidate else Route2CategoryEvidence.Data.Unknown
+                Route2StoredCandidate.Result.NoRealItems -> Route2CategoryEvidence.Data.Unknown
+                Route2StoredCandidate.Result.StaleOrRestricted -> Route2CategoryEvidence.Data.StaleOrRestricted
+                Route2StoredCandidate.Result.Unknown -> Route2CategoryEvidence.Data.Unknown
+            }
+            val stillSelected = selected && settledCategory(final)
+            describe(final, stable = true, selected = stillSelected,
+                geometry = stillSelected && geometry && final.categoryLaidOut, data = data)
+        } catch (_: Exception) {
+            Route2CategoryEvidence.summarize(null)
+        } catch (_: LinkageError) {
+            Route2CategoryEvidence.summarize(null)
+        }
+    }
+
+    private fun sameBinding(a: Snapshot, b: Snapshot) = b.sameOwner && b.categoryAllowed && b.categoryBound && !b.workTabs &&
+        a.currentPage == b.currentPage && a.categoryHolder === b.categoryHolder && a.categoryAdapter === b.categoryAdapter &&
+        a.categoryModel === b.categoryModel && a.categoryRecycler === b.categoryRecycler
+
+    private fun settledCategory(s: Snapshot): Boolean {
+        if (s.currentPage != 1) return false
+        val container = original.container as ViewGroup
+        val activeMatches = zeroArg(container.javaClass, "getActiveRecyclerView").invoke(container) === s.categoryRecycler
+        val pager = zeroArg(container.javaClass, "getContentView").invoke(container) as? View ?: return false
+        val next = zeroArg(pager.javaClass, "getNextPage").invoke(pager) as? Int ?: return false
+        val moving = zeroArg(pager.javaClass, "isPageInTransition").invoke(pager) as? Boolean ?: return false
+        val anchor = pager.javaClass.getMethod("getScrollForPage", Int::class.javaPrimitiveType).invoke(pager, 1) as? Int ?: return false
+        return Route2CategoryEvidence.settledPage(s.currentPage, next, moving, pager.scrollX, anchor, activeMatches)
+    }
+
+    private fun visibleCategoryGeometry(s: Snapshot): Boolean {
+        if (!s.categoryLaidOut || s.currentPage != 1) return false
+        val rv = s.categoryRecycler as? ViewGroup ?: return false
+        if (!rv.isShown || rv.childCount == 0 || rv.screenVisibleRect()?.isEmpty != false) return false
+        val decor = activity.window.decorView
+        val token = decor.windowToken ?: return false
+        if (rv.windowToken !== token) return false
+        var child: View? = rv
+        while (child != null) {
+            if (child.visibility != View.VISIBLE || !child.alpha.isFinite() || child.alpha <= 0f || child.windowToken !== token) return false
+            if (child === decor) return true
+            child = child.parent as? View
+        }
+        return false
     }
 
     companion object {

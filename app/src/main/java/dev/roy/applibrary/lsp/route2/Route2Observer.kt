@@ -3,6 +3,8 @@ package dev.roy.applibrary.lsp.route2
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.view.WindowInsets
 import dev.roy.applibrary.lsp.FeatureConfig
 import dev.roy.applibrary.lsp.ShelfDebugCapture
 import dev.roy.applibrary.lsp.ShelfDebugJournal.Event
@@ -16,6 +18,7 @@ internal object Route2Observer {
     private const val RESUMED = 1
     private const val STATE_END = 2
     private const val STARTED = 4
+    private const val PAGE_CHANGED = 8
 
     fun install(loader: ClassLoader): Throwable? = runCatching {
         val launcher = loader.loadClass("com.android.launcher.Launcher")
@@ -23,10 +26,17 @@ internal object Route2Observer {
         val manager = loader.loadClass("com.android.launcher3.statemanager.StateManager")
         val transitionEnd = manager.declaredMethods.single { it.name == "onStateTransitionEnd" && it.parameterCount == 1 && !it.isBridge }
         val hostManager = launcher.getMethod("getStateManager")
+        val hostApps = launcher.getMethod("getAppsView")
+        val pageChanged = runCatching {
+            loader.loadClass("com.android.launcher3.allapps.OplusLauncherAllAppsContainerView")
+                .getDeclaredMethod("onActivePageChanged", Int::class.javaPrimitiveType)
+        }.getOrNull()
         val modes = loader.loadClass("com.android.launcher.mode.LauncherModeManager")
         val modeInstance = modes.getMethod("getInstance")
         val standard = modes.getMethod("isStandardMode")
         val drawer = modes.getMethod("isInDrawerMode")
+        // Optional extra evidence must never disable the existing basic observer on a mismatch.
+        val drawerRead = runCatching { DrawerRead(loader, manager, hostManager, modes, drawer, modeInstance) }.getOrNull()
         val ui = Handler(Looper.getMainLooper())
         // The hook registry outlives a window. Never hold Activity, View or store strongly here.
         var window = WeakReference<Activity>(null)
@@ -61,8 +71,18 @@ internal object Route2Observer {
                     (if (snap.categoryAllowed) 16 else 0) or (if (snap.categoryBound) 32 else 0) or
                     (if (snap.categoryLaidOut) 64 else 0) or (if (snap.searching) 128 else 0) or (if (snap.colorMode) 256 else 0)
                 // Preserve the original reason taxonomy for existing capture readers.
-                val reason = when { reasons == STARTED -> 3L; (reasons and STATE_END) != 0 -> 2L; else -> 1L }
+                val reason = when {
+                    reasons == STARTED -> 3L
+                    (reasons and PAGE_CHANGED) != 0 -> 4L
+                    (reasons and STATE_END) != 0 -> 2L
+                    else -> 1L
+                }
                 report(Event.R2_NATIVE_CONTENT, value = reason, aux = snap.currentPage.toLong(), flags = flags)
+                val evidence = probe.categoryEvidence(if (unchanged) snap else snap.copy(sameOwner = false)) {
+                    mode == 1 && drawerRead?.stableExpanded(a, surface) == true
+                }
+                report(Event.R2_NATIVE_CATEGORY_EVIDENCE, value = evidence.binding.code,
+                    aux = evidence.data.code, flags = evidence.page.code)
             }.onFailure { report(Event.R2_PROBE_UNAVAILABLE, value = 3) }
         }
         val queue = Route2ObservationQueue(ui::post, ShelfDebugCapture::currentRecordingId) { capture, reasons ->
@@ -91,9 +111,49 @@ internal object Route2Observer {
             }
             result
         })
+        pageChanged?.let { method -> ModernHookRegistry.installFast(PREFIX + "CategoryPage", method, XposedInterface.Hooker { chain ->
+            val result = chain.proceed()
+            if (ShelfDebugCapture.isRecording() && Looper.myLooper() === Looper.getMainLooper()) {
+                val a = window.get()
+                if (a != null && runCatching { hostApps.invoke(a) === chain.thisObject }.getOrDefault(false)) {
+                    queue.request(PAGE_CHANGED)
+                }
+            }
+            result
+        }) }
         ShelfDebugCapture.onStarted = {
             val capture = ShelfDebugCapture.currentRecordingId()
             ui.post { if (ShelfDebugCapture.currentRecordingId() == capture) queue.request(STARTED) }
         }
     }.onFailure { ModernHookRegistry.unhookPrefix(PREFIX) }.exceptionOrNull()
+
+    private class DrawerRead(loader: ClassLoader, manager: Class<*>, private val hostManager: java.lang.reflect.Method,
+                             modes: Class<*>, private val drawer: java.lang.reflect.Method,
+                             private val modeInstance: java.lang.reflect.Method) {
+        private val baseState = loader.loadClass("com.android.launcher3.statemanager.BaseState")
+        private val allApps = requireNotNull(loader.loadClass("com.android.launcher3.LauncherState").getField("ALL_APPS").get(null))
+        private val stable = manager.getMethod("isInStableState", baseState)
+        private val transitioning = manager.getMethod("isInTransition")
+        private val userControlled = manager.getMethod("isUserControlledAnimationActive")
+        private val changingMode = modes.getMethod("isChangingMode")
+        private val expanded = loader.loadClass("com.android.launcher3.allapps.OplusAllAppsTransitionController").getMethod("isAllAppsExpanded")
+        private val activityContext = loader.loadClass("com.android.launcher3.views.ActivityContext")
+        private val floating = loader.loadClass("com.android.launcher3.AbstractFloatingView")
+        private val topOpen = floating.getMethod("getTopOpenView", activityContext)
+        private val attachedCategory = floating.getMethod("getAnyCategory", activityContext)
+
+        fun stableExpanded(a: Activity, surface: NativeSurface): Boolean {
+            val decor = a.window.decorView
+            val view = surface.container as? View ?: return false
+            val windowToken = decor.windowToken ?: return false
+            if (!a.hasWindowFocus() || a.isFinishing || a.isDestroyed || decor.windowVisibility != View.VISIBLE ||
+                !view.isAttachedToWindow || view.windowToken !== windowToken ||
+                decor.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) != false) return false
+            val m = hostManager.invoke(a) ?: return false
+            val mode = modeInstance.invoke(null)
+            return drawer.invoke(mode) == true && changingMode.invoke(mode) == false &&
+                stable.invoke(m, allApps) == true && transitioning.invoke(m) == false && userControlled.invoke(m) == false &&
+                expanded.invoke(surface.controller) == true && topOpen.invoke(null, a) == null && attachedCategory.invoke(null, a) == null
+        }
+    }
 }
