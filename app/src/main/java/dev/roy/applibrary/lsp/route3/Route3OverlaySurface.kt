@@ -71,6 +71,11 @@ internal class Route3OverlaySurface private constructor(
         return lease.current(ticket) === root
     }
 
+    fun ready(ticket: Route3SurfaceLease.Ticket): Boolean {
+        checkMain()
+        return lease.current(ticket)?.let { it.isAttachedToWindow && it.isLaidOut && !it.isLayoutRequested && it.width > 0 && it.height > 0 } == true
+    }
+
     /** Does not request focus or synthesize any event. The caller must have verified that input
      * can now go to the Shelf page after the original gesture terminates. */
     fun commit(ticket: Route3SurfaceLease.Ticket, inputHandoffVerified: Boolean): Boolean {
@@ -141,7 +146,7 @@ internal class Route3OverlaySurface private constructor(
     companion object {
         /** Only resolve an already active 17.3.12 Launcher. Do not infer the parent from a token
          * or search siblings, and never fall back to an arbitrary decor/UI container. */
-        fun resolveForLab(activity: Activity, authorize: () -> Boolean): Route3OverlaySurface? {
+        fun resolveForLab(activity: Activity, expectedHost: FrameLayout, authorize: () -> Boolean): Route3OverlaySurface? {
             checkMain()
             if (activity.packageName != "com.android.launcher" || !activity.hasWindowFocus() ||
                 activity.isDestroyed || activity.isFinishing) return null
@@ -152,7 +157,7 @@ internal class Route3OverlaySurface private constructor(
                 if (!launcher.isInstance(activity)) return null
                 val method = launcher.getMethod("getDragLayer")
                 val host = method.invoke(activity) as? FrameLayout ?: return null
-                if (host.javaClass.name != "com.android.launcher3.OplusDragLayer" || !host.isAttachedToWindow ||
+                if (host !== expectedHost || host.javaClass.name != "com.android.launcher3.OplusDragLayer" || !host.isAttachedToWindow ||
                     host.rootView !== activity.window.decorView || host.windowToken == null ||
                     host.windowToken !== activity.window.decorView.windowToken) return null
                 Route3OverlaySurface(activity, host, method, authorize)

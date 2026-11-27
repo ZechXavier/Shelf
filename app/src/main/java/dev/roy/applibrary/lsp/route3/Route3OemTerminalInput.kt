@@ -60,11 +60,13 @@ internal class Route3OemTerminalInput private constructor(
 
     companion object {
         /** Only after explicit setup for a lab window. No APK entrypoint currently calls this. */
-        fun bindForLab(activity: Activity, session: Route3Session): Route3OemTerminalInput? {
+        fun bindForLab(activity: Activity, host: Route3StandardHostRead, session: Route3Session): Route3OemTerminalInput? {
             checkMain()
             return try {
-                val host = Route3StandardHostRead.bindForLab(activity) ?: return null
                 val baseline = host.read() ?: return null
+                val decor = activity.window.decorView
+                if (decor.windowToken !== baseline.window || baseline.slot.rootView !== decor ||
+                    baseline.workspace.rootView !== decor) return null
                 if (!session.canAuthorizeEntry(baseline.window)) return null
                 Route3OemTerminalInput(activity, host, baseline, session)
             } catch (_: Exception) { null } catch (_: LinkageError) { null }
