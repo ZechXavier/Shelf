@@ -98,12 +98,18 @@ WORKSPACE_FIELDS = (
     ('Lcom/android/launcher3/model/data/ItemInfo;', 'itemType', 'I', 0x1),
     ('Lcom/android/launcher3/model/data/ItemInfo;', 'container', 'I', 0x1),
     ('Lcom/android/launcher3/model/data/ItemInfo;', 'user', 'Landroid/os/UserHandle;', 0x1),
+    ('Lcom/android/launcher3/icons/FastBitmapDrawable;', 'mIconColor', 'I', 0x14),
+    ('Lcom/android/launcher3/icons/FastBitmapDrawable;', 'mTransX', 'F', 0x4),
+    ('Lcom/android/launcher3/icons/FastBitmapDrawable;', 'mTransY', 'F', 0x4),
 )
 WORKSPACE_GETTERS = (
     ('Lcom/android/launcher3/CellLayout;', 'getShortcutsAndWidgets', 'Lcom/android/launcher3/ShortcutAndWidgetContainer;'),
     ('Lcom/android/launcher3/BubbleTextView;', 'getIcon', 'Landroid/graphics/drawable/Drawable;'),
     ('Lcom/android/launcher3/icons/FastBitmapDrawable;', 'getBitmap', 'Landroid/graphics/Bitmap;'),
     ('Lcom/android/launcher3/icons/FastBitmapDrawable;', 'isDisabled', 'Z'),
+    ('Lcom/android/launcher3/icons/FastBitmapDrawable;', 'getScale', 'F'),
+    ('Lcom/android/launcher3/icons/FastBitmapDrawable;', 'getSubLayerBitmap', 'Landroid/graphics/Bitmap;'),
+    ('Lcom/android/launcher3/icons/FastBitmapDrawable;', 'isBadgeVisible', 'Z'),
     ('Lcom/oplus/icons/OplusFastBitmapDrawable;', 'getBadge', 'Landroid/graphics/drawable/Drawable;'),
     ('Lcom/oplus/icons/OplusFastBitmapDrawable;', 'getCoverDrawable', 'Lcom/oplus/icons/AbstractCoverDrawable;'),
 )
@@ -132,6 +138,12 @@ def main():
     require_classes(classes)
     require_material_contract(classes)
     require_workspace_source(classes)
+    for owner, key, flags in (
+        ('Lcom/oplus/icons/OplusFastBitmapDrawable;', ('<init>', '(Landroid/graphics/Bitmap;I)V'), 0x10001),
+        ('Lcom/android/launcher3/icons/FastBitmapDrawable;', ('setBadge', '(Landroid/graphics/drawable/Drawable;)V'), 0x1),
+    ):
+        if classes.get(owner, (None, {}, {}))[1].get(key) != flags:
+            raise ValueError(f'{owner}.{key[0]}: invalid independent layer construction declaration')
     for name in LAYOUTS:
         xml = subprocess.check_output([args.aapt2, 'dump', 'xmltree', '--file', f'res/layout/{name}.xml', str(args.apk)], text=True)
         require_layout(xml, name)

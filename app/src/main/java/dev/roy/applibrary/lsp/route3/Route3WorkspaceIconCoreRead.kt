@@ -3,7 +3,9 @@ package dev.roy.applibrary.lsp.route3
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.VectorDrawable
 import android.os.Looper
 import android.view.View
 import dev.roy.applibrary.lsp.route3.catalog.CatalogAppKey
@@ -29,6 +31,60 @@ internal class Route3WorkspaceIconCoreRead private constructor(
 
     private val admission = Route3NativeIconSample(expected, scope)
 
+    /** A brand-new OEM Drawable, plus a separately cloned static badge. One-use diagnostic only. */
+    class StaticLayers internal constructor(private var drawable: Drawable?, private val bitmap: Bitmap) :
+        Route3NativeIconSample.Owned<Drawable> {
+        override val material: Drawable get() = checkNotNull(drawable)
+        override fun discard() {
+            if (drawable == null) return
+            drawable = null
+            bitmap.recycle()
+        }
+    }
+
+    fun captureStaticLayersAfterBind(icon: View, originalItem: Any, nativeBind: Long,
+                                    readScope: () -> Route3NativeIconSample.Scope?): Route3NativeIconSample.Owned<Drawable>? {
+        if (Looper.myLooper() !== Looper.getMainLooper()) return null
+        val observation = Route3NativeIconSample.Observed(expected, scope, nativeBind, Route3NativeIconSample.MaterialKind.Workspace)
+        return admission.acquire(observation, readScope) {
+            val before = source(icon, originalItem, allowBadge = true) ?: return@acquire null
+            val badge = before.badge ?: return@acquire null
+            val geometry = before.layers ?: return@acquire null
+            val bits = before.bmp.copy(Bitmap.Config.ARGB_8888, false) ?: return@acquire null
+            if (bits === before.bmp) return@acquire null
+            var keep = false
+            try {
+                if (!independentCopy(bits, before.bmp)) return@acquire null
+                val newBadge = badge.constantState?.newDrawable(icon.resources, icon.context.theme) as? VectorDrawable ?: return@acquire null
+                if (newBadge === badge || newBadge.callback != null || newBadge.mutate() !== newBadge || !eligibleBadge(newBadge) ||
+                    newBadge.intrinsicWidth != badge.intrinsicWidth || newBadge.intrinsicHeight != badge.intrinsicHeight) return@acquire null
+                val out = api.layers.newIcon.newInstance(bits, before.iconColor) as? Drawable ?: return@acquire null
+                if (out === before.drawable || out.callback != null || out.javaClass !== api.drawableType ||
+                    api.bitmap.invoke(out) !== bits || api.badge.invoke(out) != null) return@acquire null
+                val base = geometry.base
+                out.setBounds(base.left, base.top, base.right, base.bottom)
+                api.layers.setBadge.invoke(out, newBadge)
+                if (api.badge.invoke(out) !== newBadge || !eligibleBadge(newBadge) ||
+                    !geometry.agreesWith(Route3StaticIconGeometry.Layers(bounds(out.bounds), bounds(newBadge.bounds)))) return@acquire null
+                val after = source(icon, originalItem, allowBadge = true) ?: return@acquire null
+                if (!before.matches(after)) return@acquire null
+                val result = StaticLayers(out, bits)
+                keep = true
+                result
+            } finally { if (!keep) bits.recycle() }
+        }
+    }
+
+    private fun independentCopy(copy: Bitmap, original: Bitmap) = !copy.isMutable && !copy.isRecycled &&
+        copy.config == original.config && copy.width == original.width && copy.height == original.height &&
+        copy.colorSpace == original.colorSpace && copy.isPremultiplied == original.isPremultiplied &&
+        copy.hasAlpha() == original.hasAlpha() && copy.density == original.density
+
+    private fun bounds(rect: Rect) = Route3StaticIconGeometry.Bounds(rect.left, rect.top, rect.right, rect.bottom)
+
+    private fun eligibleBadge(badge: VectorDrawable) = badge.javaClass === VectorDrawable::class.java && badge.isVisible &&
+        !badge.isStateful && badge.colorFilter == null && badge.alpha == 255 && !badge.isAutoMirrored && badge.level == 0
+
     /** Invoke only after original native binding, with its original item and ID. This is not a
      * way to create those facts. Carries no OEM View, model or live Drawable out of the call. */
     fun captureAfterBind(icon: View, originalItem: Any, nativeBind: Long,
@@ -43,21 +99,21 @@ internal class Route3WorkspaceIconCoreRead private constructor(
             var accepted = false
             try {
                 val after = source(icon, originalItem)
-                accepted = after != null && before.matches(after) && !pixels.isMutable && !pixels.isRecycled &&
-                    pixels.config == before.bmp.config && pixels.width == before.bmp.width && pixels.height == before.bmp.height &&
-                    pixels.colorSpace == before.bmp.colorSpace
+                accepted = after != null && before.matches(after) && independentCopy(pixels, before.bmp)
                 if (accepted) owned else null
             } finally { if (!accepted) owned.discard() }
         }
     }
 
-    private class Source(val view: View, val cell: View, val container: View, val drawable: Drawable, val bmp: Bitmap) {
+    private class Source(val view: View, val cell: View, val container: View, val drawable: Drawable, val bmp: Bitmap,
+                         val badge: VectorDrawable?, val layers: Route3StaticIconGeometry.Layers?, val iconColor: Int) {
         private val generation = bmp.generationId
         fun matches(other: Source): Boolean = view === other.view && cell === other.cell && container === other.container &&
-            drawable === other.drawable && bmp === other.bmp && generation == other.generation
+            drawable === other.drawable && bmp === other.bmp && generation == other.generation && badge === other.badge &&
+            layers == other.layers && iconColor == other.iconColor
     }
 
-    private fun source(icon: View, originalItem: Any): Source? {
+    private fun source(icon: View, originalItem: Any, allowBadge: Boolean = false): Source? {
         val now = host.read() ?: return null
         if (!baseline.sameOwnerAndSequence(now) || icon.javaClass !== api.iconType || originalItem.javaClass !== api.workspaceItem ||
             !icon.isAttachedToWindow || !icon.isShown || !icon.isLaidOut || icon.windowToken !== baseline.window ||
@@ -75,11 +131,22 @@ internal class Route3WorkspaceIconCoreRead private constructor(
             intent.action != Intent.ACTION_MAIN || !intent.hasCategory(Intent.CATEGORY_LAUNCHER)) return null
         val drawable = api.icon.invoke(icon) as? Drawable ?: return null
         if (drawable.javaClass !== api.drawableType || !drawable.isVisible || drawable.alpha != 255 || drawable.colorFilter != null ||
-            api.badge.invoke(drawable) != null || api.cover.invoke(drawable) != null || api.disabled.invoke(drawable) != false) return null
+            api.cover.invoke(drawable) != null || api.disabled.invoke(drawable) != false || api.layers.scale.invoke(drawable) != 1f ||
+            api.layers.transX.getFloat(drawable) != 0f || api.layers.transY.getFloat(drawable) != 0f ||
+            api.layers.subLayer.invoke(drawable) != null) return null
+        val rawBadge = api.badge.invoke(drawable)
+        val badge = rawBadge as? VectorDrawable
+        val layers = if (allowBadge) {
+            if (badge == null || badge.callback !== drawable || !eligibleBadge(badge) || api.layers.badgeVisible.invoke(drawable) != true) return null
+            Route3StaticIconGeometry.Layers(bounds(drawable.bounds), bounds(badge.bounds)).takeIf { it.valid() } ?: return null
+        } else {
+            if (rawBadge != null) return null
+            null
+        }
         val bmp = api.bitmap.invoke(drawable) as? Bitmap ?: return null
         if (bmp.isRecycled || bmp.config != Bitmap.Config.ARGB_8888 || bmp.width !in 2..512 || bmp.height !in 2..512 ||
             bmp.colorSpace?.isSrgb != true || icon.tag !== originalItem) return null
-        return Source(icon, cell, container, drawable, bmp)
+        return Source(icon, cell, container, drawable, bmp, badge, layers, api.layers.iconColor.getInt(drawable))
     }
 
     private class Api(loader: ClassLoader) {
@@ -106,6 +173,26 @@ internal class Route3WorkspaceIconCoreRead private constructor(
         val badge = getter(drawableType, "getBadge", Drawable::class.java)
         val cover = getter(drawableType, "getCoverDrawable", loader.loadClass("com.oplus.icons.AbstractCoverDrawable"))
         val disabled = getter(fast, "isDisabled", Boolean::class.javaPrimitiveType!!)
+        val layers = LayerApi()
+
+        inner class LayerApi {
+            val newIcon = drawableType.getConstructor(Bitmap::class.java, Int::class.javaPrimitiveType!!)
+            val setBadge = fast.getDeclaredMethod("setBadge", Drawable::class.java).apply {
+                check(returnType == Void.TYPE && Modifier.isPublic(modifiers) && !Modifier.isStatic(modifiers) && !isBridge)
+            }
+            val scale = getter(fast, "getScale", Float::class.javaPrimitiveType!!)
+            val subLayer = getter(fast, "getSubLayerBitmap", Bitmap::class.java)
+            val badgeVisible = getter(fast, "isBadgeVisible", Boolean::class.javaPrimitiveType!!)
+            val iconColor = protectedField("mIconColor", Int::class.javaPrimitiveType!!, final = true)
+            val transX = protectedField("mTransX", Float::class.javaPrimitiveType!!, final = false)
+            val transY = protectedField("mTransY", Float::class.javaPrimitiveType!!, final = false)
+
+            private fun protectedField(name: String, expected: Class<*>, final: Boolean) = fast.getDeclaredField(name).apply {
+                check(type === expected && Modifier.isProtected(modifiers) && !Modifier.isStatic(modifiers) &&
+                    Modifier.isFinal(modifiers) == final)
+                isAccessible = true
+            }
+        }
 
         private fun getter(owner: Class<*>, name: String, type: Class<*>) = owner.getDeclaredMethod(name).apply {
             check(returnType === type && Modifier.isPublic(modifiers) && !Modifier.isStatic(modifiers) && !isBridge)
