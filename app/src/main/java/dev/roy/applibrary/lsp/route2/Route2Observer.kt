@@ -6,6 +6,7 @@ import android.os.Looper
 import android.view.View
 import android.view.WindowInsets
 import dev.roy.applibrary.lsp.FeatureConfig
+import dev.roy.applibrary.lsp.HookLog
 import dev.roy.applibrary.lsp.ShelfDebugCapture
 import dev.roy.applibrary.lsp.ShelfDebugJournal.Event
 import dev.roy.applibrary.lsp.compat.ModernHookRegistry
@@ -85,13 +86,16 @@ internal object Route2Observer {
                     aux = evidence.data.code, flags = evidence.page.code)
             }.onFailure { report(Event.R2_PROBE_UNAVAILABLE, value = 3) }
         }
+        fun safeObservation(action: () -> Unit) = Route2CallbackBoundary.sideEffect(
+            { HookLog.w(PREFIX, "Optional observation failed", it) }, action,
+        )
         val queue = Route2ObservationQueue(ui::post, ShelfDebugCapture::currentRecordingId) { capture, reasons ->
-            window.get()?.let { sample(it, capture, reasons) }
+            safeObservation { window.get()?.let { sample(it, capture, reasons) } }
         }
         ModernHookRegistry.installFast(PREFIX + "Resume", resume, XposedInterface.Hooker { chain ->
             val result = chain.proceed()
             val a = chain.thisObject as? Activity
-            if (a != null && Looper.myLooper() === Looper.getMainLooper()) {
+            if (a != null && Looper.myLooper() === Looper.getMainLooper()) safeObservation {
                 FeatureConfig.bindHostContext(a)
                 if (window.get() !== a) {
                     queue.clear()
@@ -105,25 +109,25 @@ internal object Route2Observer {
         })
         ModernHookRegistry.installFast(PREFIX + "End", transitionEnd, XposedInterface.Hooker { chain ->
             val result = chain.proceed()
-            if (ShelfDebugCapture.isRecording() && Looper.myLooper() === Looper.getMainLooper()) {
+            if (ShelfDebugCapture.isRecording() && Looper.myLooper() === Looper.getMainLooper()) safeObservation {
                 val a = window.get()
-                if (a != null && runCatching { hostManager.invoke(a) === chain.thisObject }.getOrDefault(false)) queue.request(STATE_END)
+                if (a != null && hostManager.invoke(a) === chain.thisObject) queue.request(STATE_END)
             }
             result
         })
         pageChanged?.let { method -> ModernHookRegistry.installFast(PREFIX + "CategoryPage", method, XposedInterface.Hooker { chain ->
             val result = chain.proceed()
-            if (ShelfDebugCapture.isRecording() && Looper.myLooper() === Looper.getMainLooper()) {
+            if (ShelfDebugCapture.isRecording() && Looper.myLooper() === Looper.getMainLooper()) safeObservation {
                 val a = window.get()
-                if (a != null && runCatching { hostApps.invoke(a) === chain.thisObject }.getOrDefault(false)) {
-                    queue.request(PAGE_CHANGED)
-                }
+                if (a != null && hostApps.invoke(a) === chain.thisObject) queue.request(PAGE_CHANGED)
             }
             result
         }) }
         ShelfDebugCapture.onStarted = {
-            val capture = ShelfDebugCapture.currentRecordingId()
-            ui.post { if (ShelfDebugCapture.currentRecordingId() == capture) queue.request(STARTED) }
+            safeObservation {
+                val capture = ShelfDebugCapture.currentRecordingId()
+                ui.post { safeObservation { if (ShelfDebugCapture.currentRecordingId() == capture) queue.request(STARTED) } }
+            }
         }
     }.onFailure { ModernHookRegistry.unhookPrefix(PREFIX) }.exceptionOrNull()
 
