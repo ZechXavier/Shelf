@@ -2,7 +2,7 @@
 <resources>
     <string name="preview_name">Shelf 预览</string>
     <string name="preview_title">应用资源库</string>
-    <string name="preview_description">路线三独立预览 · 仅示例应用</string>
+    <string name="preview_description">仅示例应用 · 日夜参考配色</string>
     <string name="search_hint">搜索示例应用</string>
     <string name="exit_search">取消</string>
     <string name="back_to_categories">返回分类</string>
@@ -11,7 +11,21 @@
     <string name="view_all">查看全部</string>
     <string name="selected">%1$s · 仅预览</string>
     <string name="utilities">日常工具</string>
-    <string name="media">影音与创作</string>
+    <string name="media">影像与影音</string>
+    <string name="social">社交</string>
+    <string name="navigation">地图与导航</string>
+    <string name="games">游戏</string>
+    <string name="other_profiles">其他资料空间（示例）</string>
+    <string name="messages">消息</string>
+    <string name="contacts">联系人</string>
+    <string name="mail">邮件</string>
+    <string name="maps">地图</string>
+    <string name="travel">出行</string>
+    <string name="saved_places">收藏地点</string>
+    <string name="puzzles">益智游戏</string>
+    <string name="arcade">街机游戏</string>
+    <string name="work_calendar">日历（工作示例）</string>
+    <string name="work_notes">便签（工作示例）</string>
     <string name="calendar">日历</string>
     <string name="notes">便签</string>
     <string name="clock">时钟</string>
