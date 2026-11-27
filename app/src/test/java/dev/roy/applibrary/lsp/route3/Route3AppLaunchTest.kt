@@ -18,7 +18,7 @@ class Route3AppLaunchTest {
             override fun commit(token: Route3Session.Token) { session.onCommitted(token, true) }
             override fun cancel(token: Route3Session.Token) = Unit
             override fun release(token: Route3Session.Token, reason: Route3Session.ReleaseReason) { released += token }
-            override fun closeLayer(token: Route3Session.Token, layer: Route3Session.Layer) = error("unexpected")
+            override fun handleBack(token: Route3Session.Token) = Route3Session.Navigation.Native
         })
         val token: Route3Session.Token
         var visible = true

@@ -11,13 +11,13 @@ class Route3SessionTest {
         var previewAction: (Route3Session.Token) -> Unit = {}
         var cancelAction: (Route3Session.Token) -> Unit = {}
         var releaseAction: (Route3Session.Token) -> Unit = {}
-        var closeAction: (Route3Session.Token, Route3Session.Layer) -> Unit = { _, _ -> }
+        var backAction: (Route3Session.Token) -> Route3Session.Navigation = { Route3Session.Navigation.Native }
         override fun prepare(token: Route3Session.Token) { calls += "prepare"; prepareAction(token) }
         override fun preview(token: Route3Session.Token, progress: Float) { calls += "preview:$progress"; previewAction(token) }
         override fun commit(token: Route3Session.Token) { calls += "commit"; commitAction(token) }
         override fun cancel(token: Route3Session.Token) { calls += "cancel"; cancelAction(token) }
         override fun release(token: Route3Session.Token, reason: Route3Session.ReleaseReason) { calls += "release:$reason"; releaseAction(token) }
-        override fun closeLayer(token: Route3Session.Token, layer: Route3Session.Layer) { calls += "close:$layer"; closeAction(token, layer) }
+        override fun handleBack(token: Route3Session.Token): Route3Session.Navigation { calls += "back"; return backAction(token) }
     }
     private val window = Any()
     private val host = Host()
@@ -102,17 +102,30 @@ class Route3SessionTest {
         assertEquals(listOf("prepare", "preview:1.0", "cancel", "release:Cancelled"), host.calls)
     }
 
-    @Test fun overlayPriorityAndCloseAcknowledgementsAreExplicit() {
+    @Test fun backUsesLivePageResultAndNeverAwaitsAStaleAcknowledgement() {
         val t = visible()
-        assertTrue(session.layerShown(t, Route3Session.Layer.Folder))
-        assertTrue(session.layerShown(t, Route3Session.Layer.Search))
+        val results = ArrayDeque(listOf(Route3Session.Navigation.CloseSearch, Route3Session.Navigation.CloseFolder))
+        host.backAction = { token ->
+            assertSame(t, token)
+            assertEquals(Route3Session.Navigation.Native, session.back(token))
+            results.removeFirstOrNull() ?: Route3Session.Navigation.Native
+        }
+        assertEquals(Route3Session.Navigation.Native, session.back(Route3Session.Token()))
         assertEquals(Route3Session.Navigation.CloseSearch, session.back(t))
-        assertEquals(Route3Session.Navigation.Native, session.back(t))
-        assertFalse(session.onLayerClosed(t, Route3Session.Layer.Folder, true))
-        assertTrue(session.onLayerClosed(t, Route3Session.Layer.Search, true))
         assertEquals(Route3Session.Navigation.CloseFolder, session.back(t))
-        assertTrue(session.onLayerClosed(t, Route3Session.Layer.Folder, true))
         assertEquals(Route3Session.Navigation.Native, session.back(t))
+        assertEquals(3, host.calls.count { it == "back" })
+    }
+
+    @Test fun hostNavigationDuringBackCannotClaimTheOriginalEvent() {
+        val t = visible()
+        host.backAction = {
+            session.onSystemDestination(Route3Session.SystemDestination.Home)
+            Route3Session.Navigation.CloseSearch
+        }
+        assertEquals(Route3Session.Navigation.Native, session.back(t))
+        assertEquals("release:SystemNavigation", host.calls.last())
+        assertNull(session.token)
     }
 
     @Test fun systemHomeAndOverviewRemainNativeAndRevokeEntry() {
@@ -175,7 +188,7 @@ class Route3SessionTest {
     }
 
     @Test fun closeLayerFailureReleasesShelfAndDoesNotConsumeBack() {
-        val t=visible(); session.layerShown(t,Route3Session.Layer.Folder); host.closeAction={ _, _ -> error("folder close failed") }
+        val t=visible(); host.backAction={ error("folder close failed") }
         assertEquals(Route3Session.Navigation.Native,session.back(t))
         assertEquals(Route3Session.Phase.Idle,session.phase)
         assertEquals("release:HostFailed",host.calls.last())

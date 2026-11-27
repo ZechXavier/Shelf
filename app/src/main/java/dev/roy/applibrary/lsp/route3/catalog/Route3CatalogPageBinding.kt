@@ -3,8 +3,12 @@ package dev.roy.applibrary.lsp.route3.catalog
 import android.content.Context
 import android.os.Looper
 import android.os.UserHandle
+import android.view.View
 import dev.roy.applibrary.lsp.route3.Route3AppLaunch
+import dev.roy.applibrary.lsp.route3.Route3PageHost
+import dev.roy.applibrary.lsp.route3.Route3Session
 import dev.roy.applibrary.lsp.route3.ui.Route3AppPress
+import dev.roy.applibrary.lsp.route3.ui.Route3ContentBack
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentCallbacks
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentPage
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentStrings
@@ -43,7 +47,7 @@ internal class Route3CatalogPageBinding(
     icons: Route3IconProvider? = null,
     insetPolicy: Route3InsetPolicy = Route3InsetPolicy.ParentManaged,
     private var onPress: ((Route3AppLaunch.Tap<CatalogAppKey>, Route3AppPress) -> Unit)?,
-) : AutoCloseable {
+) : Route3PageHost.Page<View>, AutoCloseable {
     data class Labels(val current: String, val others: String, val empty: String, val reading: String, val unavailable: String)
 
     private var repository: CatalogRepository? = null
@@ -126,6 +130,16 @@ internal class Route3CatalogPageBinding(
         page.submit(ready, message)
         if (!closed && repository?.isCurrent(snapshot) == true) accepted = snapshot
     }
+
+    override val view: View get() = page
+
+    override fun handleBack(): Route3Session.Navigation = when (page.closeTopLayer()) {
+        Route3ContentBack.None -> Route3Session.Navigation.Native
+        Route3ContentBack.SearchClosed -> Route3Session.Navigation.CloseSearch
+        Route3ContentBack.CategoryClosed -> Route3Session.Navigation.CloseFolder
+    }
+
+    override fun dispose() = close()
 
     override fun close() {
         checkMain()

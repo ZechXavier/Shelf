@@ -137,7 +137,7 @@ internal class Route3ContentPage(
         list.emptyView = status
         list.setRecyclerListener { recycled -> (recycled.tag as? RowHolder)?.release() }
         search.setOnFocusChangeListener { _, focused ->
-            if (focused && !disposed && !searching) {
+            if (focused && !disposed && !searching && !suppressText) {
                 searching = true
                 render()
             }
@@ -168,13 +168,21 @@ internal class Route3ContentPage(
 
     /** Only consumes this page's search/category navigation. The embedding surface decides Home,
      * overview, edge exit and the final Back once this method returns false. */
-    fun handleBack(): Boolean {
+    fun handleBack(): Boolean = closeTopLayer() != Route3ContentBack.None
+
+    fun closeTopLayer(): Route3ContentBack {
         checkMain()
-        if (disposed) return false
+        if (disposed || !attached) return Route3ContentBack.None
         return when {
-            searching -> { exitSearch(); true }
-            categoryKey != null -> { collapseCategory(); true }
-            else -> false
+            searching -> {
+                exitSearch()
+                if (disposed || !attached || searching) Route3ContentBack.None else Route3ContentBack.SearchClosed
+            }
+            snapshot.category(categoryKey) != null -> {
+                collapseCategory()
+                if (disposed || !attached || searching || categoryKey != null) Route3ContentBack.None else Route3ContentBack.CategoryClosed
+            }
+            else -> Route3ContentBack.None
         }
     }
 
@@ -228,10 +236,11 @@ internal class Route3ContentPage(
     private fun exitSearch() {
         searching = false
         suppressText = true
-        search.text?.clear()
-        suppressText = false
-        search.clearFocus()
-        requestFocus()
+        try {
+            search.text?.clear()
+            search.clearFocus()
+            requestFocus()
+        } finally { suppressText = false }
         // Request a normal IME dismissal. Never consume window-insets animation or override the IME.
         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
             ?.hideSoftInputFromWindow(search.windowToken, 0)

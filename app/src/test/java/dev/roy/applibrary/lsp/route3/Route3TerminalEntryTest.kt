@@ -25,7 +25,7 @@ class Route3TerminalEntryTest {
             override fun commit(token: Route3Session.Token) = afterCommit(token)
             override fun cancel(token: Route3Session.Token) { events += "cancel" }
             override fun release(token: Route3Session.Token, reason: Route3Session.ReleaseReason) { events += "release:$reason" }
-            override fun closeLayer(token: Route3Session.Token, layer: Route3Session.Layer) = error("unexpected layer")
+            override fun handleBack(token: Route3Session.Token) = Route3Session.Navigation.Native
         }
         val session = Route3Session(window, host).also { it.setEnabled(true) }
         val entry = Route3TerminalEntry(TerminalGesture(10f, 800f), session)

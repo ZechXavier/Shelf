@@ -144,7 +144,7 @@ class Route3SurfaceLeaseTest {
             override fun commit(token: Route3Session.Token) = error("late commit")
             override fun cancel(token: Route3Session.Token) = Unit
             override fun release(token: Route3Session.Token, reason: Route3Session.ReleaseReason) { fake.lease.dispose() }
-            override fun closeLayer(token: Route3Session.Token, layer: Route3Session.Layer) = Unit
+            override fun handleBack(token: Route3Session.Token) = Route3Session.Navigation.Native
         })
         fake.attach = { session.onPause(); it.parent = Parent.Slot }
         session.setEnabled(true)

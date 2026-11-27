@@ -7,7 +7,7 @@ internal class Route3PageHost<V : Any, T : Any>(
 ) {
     interface Page<V> {
         val view: V
-        fun closeLayer(layer: Route3Session.Layer): Boolean
+        fun handleBack(): Route3Session.Navigation
         fun dispose()
     }
 
@@ -39,9 +39,10 @@ internal class Route3PageHost<V : Any, T : Any>(
         // No independent asynchronous work is started here. Page.dispose cancels its own work.
         override fun cancel(token: Route3Session.Token) = Unit
         override fun release(token: Route3Session.Token, reason: Route3Session.ReleaseReason) = releasePage(token)
-        override fun closeLayer(token: Route3Session.Token, layer: Route3Session.Layer) {
-            val page = requireNotNull(owned(token)?.page) { "Shelf layer ownership lost" }
-            session.onLayerClosed(token, layer, page.closeLayer(layer))
+        override fun handleBack(token: Route3Session.Token): Route3Session.Navigation {
+            val prepared = owned(token) ?: return Route3Session.Navigation.Native
+            if (!isInteractive(token)) return Route3Session.Navigation.Native
+            return prepared.page.handleBack()
         }
     })
 

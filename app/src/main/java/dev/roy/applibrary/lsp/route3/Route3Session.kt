@@ -7,7 +7,6 @@ internal class Route3Session(private val window: Any, private val host: Host) {
     class Token internal constructor()
     class Authorization internal constructor() { internal var used = false }
     enum class Phase { Idle, Preparing, Preview, Committing, Visible, Launching, AwaitingForeground, Away, Returning, Releasing, Unavailable, Disposed }
-    enum class Layer { Search, Folder }
     enum class SystemDestination { Home, Overview }
     enum class Navigation { Native, CloseSearch, CloseFolder }
     enum class ReleaseReason { Cancelled, PrepareFailed, CommitFailed, HostFailed, SystemNavigation, Pause, Configuration, Disabled, Disposed }
@@ -22,8 +21,8 @@ internal class Route3Session(private val window: Any, private val host: Host) {
         fun cancel(token: Token)
         /** Releases Shelf-owned surface and listeners, never restores a captured OEM state. */
         fun release(token: Token, reason: ReleaseReason)
-        /** Requests closing only the selected Shelf layer. Completion is acknowledged separately. */
-        fun closeLayer(token: Token, layer: Layer)
+        /** Synchronously close only a layer that the exact Shelf page currently owns. */
+        fun handleBack(token: Token): Navigation
     }
 
     private data class Cleanup(val token: Token, val reason: ReleaseReason, val cancel: Boolean)
@@ -32,9 +31,6 @@ internal class Route3Session(private val window: Any, private val host: Host) {
     private var enabled = false
     private var firstHomeReady = false
     private var authorization: Authorization? = null
-    private var search = false
-    private var folder = false
-    private var closing: Layer? = null
     private var inHost = false
     private var cleanup: Cleanup? = null
     private var draining = false
@@ -44,7 +40,6 @@ internal class Route3Session(private val window: Any, private val host: Host) {
 
     val phase: Phase get() = internalPhase
     val token: Token? get() = current
-    val topLayer: Layer? get() = when { search -> Layer.Search; folder -> Layer.Folder; else -> null }
 
     /** External independently verified presented Home evidence, for this exact window only.
      * A module-internal assumption, resume, focus or Binder heartbeat is not this evidence.
@@ -127,29 +122,13 @@ internal class Route3Session(private val window: Any, private val host: Host) {
         return true
     }
 
-    /** Layer visibility is observed after Shelf finishes its own open/close animation. */
-    fun layerShown(token: Token, layer: Layer): Boolean {
-        if (!matches(token, Phase.Visible) || closing != null) return false
-        when (layer) { Layer.Search -> search = true; Layer.Folder -> folder = true }
-        return true
-    }
-
-    /** Back is consumed only if Shelf accepted responsibility for an actually visible layer.
-     * System Home/overview use onSystemDestination and always remain owned by the system. */
+    /** A committed page reports what it actually closed. Reentrancy, interruption, absence of a
+     * layer, and faults decline consumption. Home/Overview never call this method. */
     fun back(token: Token): Navigation {
-        if (!matches(token, Phase.Visible) || inHost || draining || closing != null) return Navigation.Native
-        val layer = topLayer ?: return Navigation.Native
-        closing = layer
-        if (!callHost { host.closeLayer(token, layer) } || current !== token) return Navigation.Native
-        return if (layer == Layer.Search) Navigation.CloseSearch else Navigation.CloseFolder
-    }
-
-    fun onLayerClosed(token: Token, layer: Layer, success: Boolean): Boolean {
-        if (!matches(token, Phase.Visible) || closing != layer) return false
-        closing = null
-        if (!success) { finish(ReleaseReason.HostFailed); return true }
-        when (layer) { Layer.Search -> search = false; Layer.Folder -> folder = false }
-        return true
+        if (!matches(token, Phase.Visible) || inHost || draining) return Navigation.Native
+        var result = Navigation.Native
+        if (!callHost { result = host.handleBack(token) } || !matches(token, Phase.Visible)) return Navigation.Native
+        return result
     }
 
     /** Observe OEM request/task transitions while this window generation remains uninterrupted.
@@ -158,7 +137,7 @@ internal class Route3Session(private val window: Any, private val host: Host) {
      * return. That requires an independent non-View business snapshot, a new session and fresh
      * externally verified Home evidence. No such restoration is performed by this class. */
     fun onOemLaunchRequested(token: Token): Boolean {
-        if (!matches(token, Phase.Visible) || closing != null || inHost || draining) return false
+        if (!matches(token, Phase.Visible) || inHost || draining) return false
         internalPhase = Phase.Launching
         return true
     }
@@ -240,7 +219,6 @@ internal class Route3Session(private val window: Any, private val host: Host) {
         val old = current
         current = null // Invalidates token before calling host, even during synchronous reentry.
         authorization = null
-        search = false; folder = false; closing = null
         if (old == null) {
             if (disposed && !draining && cleanup == null) internalPhase = Phase.Disposed
             return

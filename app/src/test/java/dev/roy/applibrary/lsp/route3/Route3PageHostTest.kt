@@ -14,11 +14,13 @@ class Route3PageHostTest {
         var layout = true
         var commits = true
         var removed = true
+        var back = Route3Session.Navigation.Native
+        var afterInteractive: () -> Unit = {}
         var afterReady: () -> Unit = {}
         private val port = object : Route3PageHost.Port<Any, Any> {
             override fun mount(view: Any): Any? { assertSame(this@Fixture.view, view); events += "mount"; return this@Fixture.mount() }
             override fun ready(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); afterReady(); return layout }
-            override fun interactive(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); return layout }
+            override fun interactive(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); afterInteractive(); return layout }
             override fun preview(ticket: Any, fraction: Float): Boolean { assertSame(this@Fixture.ticket, ticket); events += "preview:$fraction"; return true }
             override fun commitAfterHandoff(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); events += "commit"; return commits }
             override fun unmount(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); events += "unmount"; return removed }
@@ -28,7 +30,7 @@ class Route3PageHostTest {
             events += "create"; create()
             object : Route3PageHost.Page<Any> {
                 override val view = this@Fixture.view
-                override fun closeLayer(layer: Route3Session.Layer): Boolean { events += "close:$layer"; return true }
+                override fun handleBack(): Route3Session.Navigation { events += "back:$back"; return back }
                 override fun dispose() { events += "dispose-page" }
             }
         }
@@ -46,11 +48,11 @@ class Route3PageHostTest {
         assertTrue(f.host.ready(token)); assertEquals(Route3Session.Phase.Preview, f.session.phase)
         assertTrue(f.session.preview(token, 1f)); assertTrue(f.session.commit(token))
         assertEquals(Route3Session.Phase.Visible, f.session.phase)
-        assertTrue(f.session.layerShown(token, Route3Session.Layer.Search))
+        f.back = Route3Session.Navigation.CloseSearch
         assertEquals(Route3Session.Navigation.CloseSearch, f.session.back(token))
         assertEquals(Route3Session.Navigation.Native, f.session.onSystemDestination(Route3Session.SystemDestination.Home))
         assertFalse(f.host.ready(token)); assertFalse(f.session.revokeEntry(token))
-        assertEquals(listOf("create", "mount", "preview:1.0", "commit", "close:Search", "unmount", "dispose-page"), f.events)
+        assertEquals(listOf("create", "mount", "preview:1.0", "commit", "back:CloseSearch", "unmount", "dispose-page"), f.events)
     }
 
     @Test fun pauseDuringFactoryDoesNotMountAndDisposesNewPage() {
@@ -86,6 +88,21 @@ class Route3PageHostTest {
         f.afterReady = { f.session.revokeEntry(token) }
         assertFalse(f.host.ready(token))
         assertNull(f.session.token)
+    }
+
+    @Test fun layoutAndTicketDoNotAllowBackBeforeCommitOrAfterCapabilityLoss() {
+        val f = Fixture()
+        val token = requireNotNull(f.begin())
+        f.back = Route3Session.Navigation.CloseFolder
+        assertEquals(Route3Session.Navigation.Native, f.session.back(token))
+        assertTrue(f.session.commit(token))
+        f.layout = false
+        assertEquals(Route3Session.Navigation.Native, f.session.back(token))
+        f.layout = true
+        f.afterInteractive = { f.session.onPause() }
+        assertEquals(Route3Session.Navigation.Native, f.session.back(token))
+        assertFalse(f.events.any { it.startsWith("back:") })
+        assertEquals(Route3Session.Phase.Disposed, f.session.phase)
     }
 
     @Test fun unprovedRemovalRetriesOnlyShelfSlotAndStillDisposesPage() {

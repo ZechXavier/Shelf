@@ -70,6 +70,8 @@ internal enum class Route3InsetPolicy {
     FullWindow,
 }
 
+internal enum class Route3ContentBack { None, SearchClosed, CategoryClosed }
+
 internal enum class Route3AppOrigin { CategoryPreview, ExpandedCategory, Search }
 internal data class Route3AppPress(val key: Any, val origin: Route3AppOrigin, val categoryKey: Any?)
 

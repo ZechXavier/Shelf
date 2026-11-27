@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import dev.roy.applibrary.lsp.route3.catalog.CatalogAppKey
 
 /** Uninstalled composition for one externally verified, explicitly armed lab window. Caller must
@@ -14,6 +15,7 @@ internal class Route3WindowExperiment private constructor(
     private val permit: Route3LabArm.Permit,
     private val stillArmed: () -> Boolean,
     private val launch: Route3AppLaunch<CatalogAppKey>?,
+    private val nativeImeAbsent: () -> Boolean,
 ) {
     val pendingToken: Route3Session.Token? get() = input.pendingToken
     val phase: Route3Session.Phase get() = pageHost.session.phase
@@ -42,9 +44,14 @@ internal class Route3WindowExperiment private constructor(
         return launch?.request(token, tap) ?: Route3AppLaunch.Result.NotRequested.also { tap.takeAuthority() }
     }
 
-    fun layerShown(token: Route3Session.Token, layer: Route3Session.Layer): Boolean {
+    /** Only a real committed Back from the host routing boundary; never register a global
+     * callback or use this for Home. Unknown/visible IME state stays entirely native. */
+    fun onBack(token: Route3Session.Token): Route3Session.Navigation {
         checkMain()
-        return pageHost.session.layerShown(token, layer)
+        return guarded(Route3Session.Navigation.Native) {
+            if (!stillArmed() || !nativeImeAbsent()) Route3Session.Navigation.Native
+            else pageHost.session.back(token)
+        }
     }
 
     /** Use only for an explicit Shelf affordance, not for a system Home or overview gesture. */
@@ -123,7 +130,9 @@ internal class Route3WindowExperiment private constructor(
                             Route3AppLaunch(session, { token -> stillArmed() && pageHost.isInteractive(token) }, port)
                         }
                         armed = true
-                        return Route3WindowExperiment(pageHost, input, permit, stillArmed, launch)
+                        return Route3WindowExperiment(pageHost, input, permit, stillArmed, launch) {
+                            decor.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false
+                        }
                     }
                     input?.close()
                 }
