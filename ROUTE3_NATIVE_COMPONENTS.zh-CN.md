@@ -14,6 +14,15 @@
 | `BubbleTextView.onTouchEvent` 和附着 | 即使还没触发 click，`ACTION_DOWN` 也可能关闭 Launcher 当前抽屉的搜索弹层、标记跨屏输入繁忙并触发预加载路径。附着和分离还进入 OEM 扩展。 | 不能只换 click listener、关闭长按就把它当安全的可触摸图标；不转发合成触摸。先沿扩展的生命周期做核对。若采用独立输入层，也须明确验证 TalkBack、焦点、按压反馈和 OEM 输入副作用。 |
 | `OplusFolder` / `FolderIcon` | `OplusFolder` attach 时注册 StateManager listener，detach 时移除；可见拖放代码涉及 `FolderInfo`、Workspace 和数据库位置更新。`FolderIcon` 暴露 OEM folder/model。 | 不把完整桌面文件夹当自动分类数据的容器，不伪造桌面文件夹，也不写系统数据库。先核对原生 folder 背景 drawable、字号与 icon layout 这些布局资源能否脱离该控制器复用；折叠/展开交互由已验证的最小宿主能力决定。 |
 
+## 单图标候选：仅显示，不把桌面交互一起移植
+
+- `BubbleTextView` 构造时创建 OEM 扩展、读取真实 `ActivityContext`／`DeviceProfile`、接入宿主无障碍委托。桌面模式的壁纸配色函数 `e1.h(TextView)` 在所读方法体中为该 View 设置文字外观和阴影，还可能按原生偏好隐藏标签；不能据此声称注册了全局壁纸 observer，也不能假定深色实底上一定可读。
+- `BubbleTextViewExtImplOplus.createExtWith` 会按机型和配置建立原生渲染链（下载、通知点、部分机型的预览／选中效果）与触摸链。attach 向当前渲染器分发回调；只有真实 `WorkspaceItemInfo` 标签才走这里的安装占位分支。detach 取消该图标的加载请求、分发渲染器清理；`OplusBubbleTextView` 另销毁图标变化动画管理器。这不是可以认定无副作用的普通 TextView 生命周期。
+- `RenderManager.onInterceptSetIcon` 只有收到 `OplusFastBitmapDrawable` 才保留其类型；通用 `BitmapDrawable` 不能证明完整保留了 OEM 图标主题和渲染效果。没有证据前，不直接把现有平台 badged bitmap 称作原生桌面图标，也不借用原桌面可见图标的 View 或共享的可变 Drawable。
+- 先在离线结构上区分「原生布局与视图」和「原生图标素材」。未来最小显示实验只允许一个由 OEM 桌面模板新建的 View、确切同窗、只显示标签和独立 drawable，不绑定 `ItemInfo`、不传入触摸，也不使用原生 delegate 对其执行点击／长按；清理后确认普通 Home、原生搜索、原生图标状态无变动。该实验尚无运行入口和实机证据。
+
+可复现结构校验：`python3 -B tools/check_route3_native_icon_dex.py --aapt2 <aapt2> <Launcher.apk>`。它核对三个布局的根类与 `iconDisplay`、桌面独有的壁纸／阴影属性、构造和扩展接口的声明；不将 DEX 声明等同于运行安全。
+
 ## 与 ONEXT 将如何对照
 
 ONEXT 在原生 `all_apps` 环境里使用原生控件，证明这是有价值的视觉及操作基准，但不证明同一个组件在标准桌面新父级中也能独立工作。Shelf 不复制该抽屉容器、不交换 `mAppsView` 或原生 controller，不把路线三没实现的部分称作更稳定。
