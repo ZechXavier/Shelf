@@ -3,6 +3,7 @@ package dev.roy.applibrary.lsp.route3.catalog
 import android.content.Context
 import android.os.Looper
 import android.os.UserHandle
+import dev.roy.applibrary.lsp.route3.Route3AppLaunch
 import dev.roy.applibrary.lsp.route3.ui.Route3AppPress
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentCallbacks
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentPage
@@ -41,7 +42,7 @@ internal class Route3CatalogPageBinding(
     private val labels: Labels,
     icons: Route3IconProvider? = null,
     insetPolicy: Route3InsetPolicy = Route3InsetPolicy.ParentManaged,
-    private var onPress: ((CatalogAppKey, Route3AppPress, CatalogSnapshot) -> Unit)?,
+    private var onPress: ((Route3AppLaunch.Tap<CatalogAppKey>, Route3AppPress) -> Unit)?,
 ) : AutoCloseable {
     data class Labels(val current: String, val others: String, val empty: String, val reading: String, val unavailable: String)
 
@@ -67,10 +68,14 @@ internal class Route3CatalogPageBinding(
         override fun onAppPressed(press: Route3AppPress) {
             val key = press.key as? CatalogAppKey ?: return
             val snapshot = accepted ?: return
-            if (closed || snapshot.status != CatalogStatus.Ready || repository?.isCurrent(snapshot) != true) return
-            // The page has already checked that the tapped row is part of its current render.
-            // A future system launch adapter must independently revalidate this component/user.
-            onPress?.invoke(key, press, snapshot)
+            val source = repository ?: return
+            if (closed || snapshot.status != CatalogStatus.Ready || !source.isCurrent(snapshot)) return
+            if (iconScope?.takeIf { it.snapshot === snapshot }?.keys?.contains(key) != true) return
+            val tap = Route3AppLaunch.Tap(key) {
+                !closed && accepted === snapshot && repository === source && source.isCurrent(snapshot)
+            }
+            // The receiver may handle only this click, not save it as a deferred launch request.
+            try { onPress?.invoke(tap, press) } finally { tap.takeAuthority() }
         }
     }, icons ?: platformIcons, insetPolicy)
 

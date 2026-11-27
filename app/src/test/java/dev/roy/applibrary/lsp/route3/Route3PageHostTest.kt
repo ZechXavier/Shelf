@@ -18,6 +18,7 @@ class Route3PageHostTest {
         private val port = object : Route3PageHost.Port<Any, Any> {
             override fun mount(view: Any): Any? { assertSame(this@Fixture.view, view); events += "mount"; return this@Fixture.mount() }
             override fun ready(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); afterReady(); return layout }
+            override fun interactive(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); return layout }
             override fun preview(ticket: Any, fraction: Float): Boolean { assertSame(this@Fixture.ticket, ticket); events += "preview:$fraction"; return true }
             override fun commitAfterHandoff(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); events += "commit"; return commits }
             override fun unmount(ticket: Any): Boolean { assertSame(this@Fixture.ticket, ticket); events += "unmount"; return removed }

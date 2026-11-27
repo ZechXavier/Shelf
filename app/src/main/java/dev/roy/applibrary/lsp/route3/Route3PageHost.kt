@@ -14,6 +14,7 @@ internal class Route3PageHost<V : Any, T : Any>(
     interface Port<V, T> {
         fun mount(view: V): T?
         fun ready(ticket: T): Boolean
+        fun interactive(ticket: T): Boolean
         fun preview(ticket: T, fraction: Float): Boolean
         fun commitAfterHandoff(ticket: T): Boolean
         fun unmount(ticket: T): Boolean
@@ -60,6 +61,13 @@ internal class Route3PageHost<V : Any, T : Any>(
         if (session.token !== token || session.phase != Route3Session.Phase.Preview) return false
         val ticket = owned(token)?.ticket ?: return false
         return port.ready(ticket) && session.token === token && owned(token)?.ticket === ticket
+    }
+
+    fun isInteractive(token: Route3Session.Token): Boolean {
+        if (session.token !== token || (session.phase != Route3Session.Phase.Visible && !session.isDispatchingLaunch(token))) return false
+        val ticket = owned(token)?.ticket ?: return false
+        return port.interactive(ticket) && session.token === token && owned(token)?.ticket === ticket &&
+            (session.phase == Route3Session.Phase.Visible || session.isDispatchingLaunch(token))
     }
 
     private fun releasePage(token: Route3Session.Token) {

@@ -158,7 +158,7 @@ internal class Route3Session(private val window: Any, private val host: Host) {
      * return. That requires an independent non-View business snapshot, a new session and fresh
      * externally verified Home evidence. No such restoration is performed by this class. */
     fun onOemLaunchRequested(token: Token): Boolean {
-        if (!matches(token, Phase.Visible) || closing != null) return false
+        if (!matches(token, Phase.Visible) || closing != null || inHost || draining) return false
         internalPhase = Phase.Launching
         return true
     }
@@ -167,6 +167,16 @@ internal class Route3Session(private val window: Any, private val host: Host) {
         internalPhase = if (accepted) Phase.AwaitingForeground else Phase.Visible
         return true
     }
+    fun isDispatchingLaunch(token: Token): Boolean = matches(token, Phase.Launching)
+
+    /** A call may have crossed Binder before throwing. Release the Shelf page and require a new
+     * explicit entry; never infer a launch result or retry the system operation. */
+    fun onLaunchUncertain(token: Token): Boolean {
+        if (!isDispatchingLaunch(token)) return false
+        finish(ReleaseReason.HostFailed)
+        return true
+    }
+
     /** The adapter correlates this observation to the real task and user; no foreground is inferred
      * from an accepted launch or from an Activity pause. */
     fun onOemForegroundObserved(token: Token): Boolean {

@@ -89,6 +89,11 @@ internal class Route3OverlaySurface private constructor(
         return false
     }
 
+    fun interactive(ticket: Route3SurfaceLease.Ticket): Boolean {
+        checkMain()
+        return lease.current(ticket)?.acceptsInput() == true
+    }
+
     fun unmount(ticket: Route3SurfaceLease.Ticket): Boolean {
         checkMain()
         return lease.unmount(ticket)
@@ -136,7 +141,7 @@ internal class Route3OverlaySurface private constructor(
             super.onWindowFocusChanged(hasWindowFocus)
         }
 
-        private fun acceptsInput() = exposure.interactive && isAttachedToWindow && hasWindowFocus() && isShown
+        fun acceptsInput() = exposure.interactive && isAttachedToWindow && hasWindowFocus() && isShown
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean = acceptsInput() && super.dispatchTouchEvent(ev)
         override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean = acceptsInput() && super.dispatchGenericMotionEvent(ev)
         override fun dispatchHoverEvent(event: MotionEvent): Boolean = acceptsInput() && super.dispatchHoverEvent(event)

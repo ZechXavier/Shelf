@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import dev.roy.applibrary.lsp.route3.catalog.CatalogAppKey
 
 /** Uninstalled composition for one externally verified, explicitly armed lab window. Caller must
  * deliver lifecycle and input observation; never invoke this from default launcher startup. */
@@ -12,6 +13,7 @@ internal class Route3WindowExperiment private constructor(
     private val input: Route3OemTerminalInput,
     private val permit: Route3LabArm.Permit,
     private val stillArmed: () -> Boolean,
+    private val launch: Route3AppLaunch<CatalogAppKey>?,
 ) {
     val pendingToken: Route3Session.Token? get() = input.pendingToken
     val phase: Route3Session.Phase get() = pageHost.session.phase
@@ -31,6 +33,13 @@ internal class Route3WindowExperiment private constructor(
         checkMain()
         if (!stillArmed() || !inputHandoffVerified || input.pendingToken !== token) return false
         return guarded(false) { pageHost.ready(token) && input.commitPrepared(token, true) }
+    }
+
+    /** Only an original current page click may call this. An active OEM overlay/IME means the
+     * current conservative host reader may refuse; no keyboard dismissal to force a launch. */
+    fun requestLaunch(token: Route3Session.Token, tap: Route3AppLaunch.Tap<CatalogAppKey>): Route3AppLaunch.Result {
+        checkMain()
+        return launch?.request(token, tap) ?: Route3AppLaunch.Result.NotRequested.also { tap.takeAuthority() }
     }
 
     fun layerShown(token: Route3Session.Token, layer: Route3Session.Layer): Boolean {
@@ -74,7 +83,10 @@ internal class Route3WindowExperiment private constructor(
     companion object {
         /** Only a correlated external Home observation can supply a permit. Successful arming
          * allocates no page, package data, touch hook, or OEM listener. */
+        // Supply a launch port only after its per-app OEM policy is verified. The public Android
+        // launcher API alone does not prove ColorOS's pre-launch checks were preserved.
         fun armForLab(activity: Activity, permit: Route3LabArm.Permit,
+                      verifiedLaunchPort: Route3AppLaunch.Port<CatalogAppKey>? = null,
                       createPage: (Route3Session.Token) -> Route3PageHost.Page<View>): Route3WindowExperiment? {
             checkMain()
             val decor = activity.window.decorView
@@ -96,6 +108,7 @@ internal class Route3WindowExperiment private constructor(
                 val pageHost = Route3PageHost(initial.window, object : Route3PageHost.Port<View, Route3SurfaceLease.Ticket> {
                     override fun mount(view: View) = surface.mount { view }
                     override fun ready(ticket: Route3SurfaceLease.Ticket) = surface.ready(ticket)
+                    override fun interactive(ticket: Route3SurfaceLease.Ticket) = surface.interactive(ticket)
                     override fun preview(ticket: Route3SurfaceLease.Ticket, fraction: Float) = surface.render(ticket, fraction)
                     override fun commitAfterHandoff(ticket: Route3SurfaceLease.Ticket) = surface.commit(ticket, inputHandoffVerified = true)
                     override fun unmount(ticket: Route3SurfaceLease.Ticket) = surface.unmount(ticket)
@@ -106,8 +119,11 @@ internal class Route3WindowExperiment private constructor(
                 if (stillArmed() && session.onFirstHomePresented(window)) {
                     val input = Route3OemTerminalInput.bindForLab(activity, read, session)
                     if (input != null && stillArmed()) {
+                        val launch = verifiedLaunchPort?.let { port ->
+                            Route3AppLaunch(session, { token -> stillArmed() && pageHost.isInteractive(token) }, port)
+                        }
                         armed = true
-                        return Route3WindowExperiment(pageHost, input, permit, stillArmed)
+                        return Route3WindowExperiment(pageHost, input, permit, stillArmed, launch)
                     }
                     input?.close()
                 }
