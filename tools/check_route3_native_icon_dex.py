@@ -124,6 +124,13 @@ def require_workspace_source(classes):
             raise ValueError(f'{owner}.{method}: invalid workspace getter declaration')
 
 
+def require_shortcut_initializer(classes):
+    owner = 'Lcom/android/launcher/Launcher;'
+    descriptor = '(Lcom/android/launcher3/BubbleTextView;Lcom/android/launcher3/model/data/WorkspaceItemInfo;Landroid/view/ViewGroup;Z)V'
+    if classes.get(owner, (None, {}, {}))[1].get(('initShortcutView', descriptor)) != 0x1:
+        raise ValueError('OEM Launcher.initShortcutView declaration changed')
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('apk', type=Path)
@@ -138,6 +145,7 @@ def main():
     require_classes(classes)
     require_material_contract(classes)
     require_workspace_source(classes)
+    require_shortcut_initializer(classes)
     for owner, key, flags in (
         ('Lcom/oplus/icons/OplusFastBitmapDrawable;', ('<init>', '(Landroid/graphics/Bitmap;I)V'), 0x10001),
         ('Lcom/android/launcher3/icons/FastBitmapDrawable;', ('setBadge', '(Landroid/graphics/drawable/Drawable;)V'), 0x1),

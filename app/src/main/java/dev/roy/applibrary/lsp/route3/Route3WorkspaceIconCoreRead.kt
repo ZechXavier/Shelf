@@ -119,6 +119,29 @@ internal class Route3WorkspaceIconCoreRead private constructor(
             layers == other.layers && iconColor == other.iconColor
     }
 
+    /** The real native initializer may finish before the icon is attached or laid out.
+     * Later capture separately checks the exact actual cell, window, bitmap and layers. */
+    internal fun boundDrawable(icon: View, item: Any, cell: Any): Drawable? {
+        if (icon.javaClass !== api.iconType || item.javaClass !== api.workspaceItem ||
+            !api.cellType.isInstance(cell) || (cell as View).parent !== baseline.workspace ||
+            icon.tag !== item || api.presentation.getInt(icon) != 0 || !expectedItem(item)) return null
+        return (api.icon.invoke(icon) as? Drawable)?.takeIf { it.javaClass === api.drawableType }
+    }
+
+    internal fun inIntendedCell(icon: View, cell: Any): Boolean {
+        val container = icon.parent as? View ?: return !icon.isAttachedToWindow
+        return container.javaClass === api.containerType && container.parent === cell &&
+            api.children.invoke(cell) === container
+    }
+
+    private fun expectedItem(originalItem: Any): Boolean {
+        // Read the explicit stored Intent; getTargetComponent() can enter OEM redirect/fallback logic.
+        val intent = api.intent.get(originalItem) as? Intent ?: return false
+        return api.itemType.getInt(originalItem) == 0 && api.itemContainer.getInt(originalItem) == -100 && api.status.getInt(originalItem) == 0 &&
+            api.user.get(originalItem) == expected.user && intent.component == expected.component &&
+            intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+    }
+
     private fun source(icon: View, originalItem: Any, allowBadge: Boolean = false): Source? {
         val now = host.read() ?: return null
         if (!baseline.sameOwnerAndSequence(now) || icon.javaClass !== api.iconType || originalItem.javaClass !== api.workspaceItem ||
@@ -129,13 +152,7 @@ internal class Route3WorkspaceIconCoreRead private constructor(
         val cell = container.parent as? View ?: return null
         if (container.javaClass !== api.containerType || !api.cellType.isInstance(cell) || cell.parent !== baseline.workspace ||
             api.children.invoke(cell) !== container) return null
-        // Restrict to real app items in the desktop container. Read the explicit stored Intent;
-        // getTargetComponent() would enter OEM redirect/fallback logic, so it is not used here.
-        val intent = api.intent.get(originalItem) as? Intent ?: return null
-        if (api.itemType.getInt(originalItem) != 0 || api.itemContainer.getInt(originalItem) != -100 || api.status.getInt(originalItem) != 0 ||
-            api.user.get(originalItem) != expected.user || intent.component != expected.component ||
-            intent.action != Intent.ACTION_MAIN || !intent.hasCategory(Intent.CATEGORY_LAUNCHER)) return null
-        val drawable = api.icon.invoke(icon) as? Drawable ?: return null
+        val drawable = boundDrawable(icon, originalItem, cell) ?: return null
         if (drawable.javaClass !== api.drawableType || !drawable.isVisible || drawable.alpha != 255 || drawable.colorFilter != null ||
             api.cover.invoke(drawable) != null || api.disabled.invoke(drawable) != false || api.layers.scale.invoke(drawable) != 1f ||
             api.layers.transX.getFloat(drawable) != 0f || api.layers.transY.getFloat(drawable) != 0f ||
