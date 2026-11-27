@@ -29,8 +29,8 @@ internal object Route3StaticIconGeometry {
                 safe.contains(target) && witnessedVacant.contains(target) && !sourceFootprint.overlaps(target)
     }
 
-    data class Layers(val base: Bounds, val badge: Bounds) {
-        fun valid() = base.square(512) && badge.square(512) && badge != base && base.contains(badge)
+    data class Layers(val base: Bounds, val badge: Bounds?) {
+        fun valid(): Boolean = base.square(512) && (badge == null || (badge.square(512) && badge != base && base.contains(badge)))
         fun agreesWith(candidate: Layers) = valid() && this == candidate
     }
 }

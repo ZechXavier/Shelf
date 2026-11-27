@@ -57,8 +57,8 @@ internal class Route3WorkspaceIconCoreRead private constructor(
         val observation = Route3NativeIconSample.Observed(expected, scope, nativeBind, Route3NativeIconSample.MaterialKind.Workspace)
         return admission.acquire(observation, readScope) {
             val before = source(icon, originalItem, allowBadge = true) ?: return@acquire null
-            val badge = before.badge ?: return@acquire null
-            val geometry = before.layers ?: return@acquire null
+            val badge = before.badge
+            val geometry = before.layers
             val sourceRect = icon.screenVisibleRect() ?: return@acquire null
             if (sourceRect.width() != icon.width || sourceRect.height() != icon.height) return@acquire null
             val bits = before.bmp.copy(Bitmap.Config.ARGB_8888, false) ?: return@acquire null
@@ -66,17 +66,21 @@ internal class Route3WorkspaceIconCoreRead private constructor(
             var keep = false
             try {
                 if (!independentCopy(bits, before.bmp)) return@acquire null
-                val newBadge = badge.constantState?.newDrawable(icon.resources, icon.context.theme) as? VectorDrawable ?: return@acquire null
-                if (newBadge === badge || newBadge.callback != null || newBadge.mutate() !== newBadge || !eligibleBadge(newBadge) ||
-                    newBadge.intrinsicWidth != badge.intrinsicWidth || newBadge.intrinsicHeight != badge.intrinsicHeight) return@acquire null
+                val newBadge = if (badge == null) null else {
+                    val copy = badge.constantState?.newDrawable(icon.resources, icon.context.theme) as? VectorDrawable ?: return@acquire null
+                    if (copy === badge || copy.callback != null || copy.mutate() !== copy || !eligibleBadge(copy) ||
+                        copy.intrinsicWidth != badge.intrinsicWidth || copy.intrinsicHeight != badge.intrinsicHeight) return@acquire null
+                    copy
+                }
                 val out = api.layers.newIcon.newInstance(bits, before.iconColor) as? Drawable ?: return@acquire null
-                if (out === before.drawable || out.callback != null || out.javaClass !== api.drawableType ||
+                if (out === before.drawable || out.callback != null || !ordinaryDrawable(out) ||
                     api.bitmap.invoke(out) !== bits || api.badge.invoke(out) != null) return@acquire null
                 val base = geometry.base
                 out.setBounds(base.left, base.top, base.right, base.bottom)
-                api.layers.setBadge.invoke(out, newBadge)
-                if (api.badge.invoke(out) !== newBadge || !eligibleBadge(newBadge) ||
-                    !geometry.agreesWith(Route3StaticIconGeometry.Layers(bounds(out.bounds), bounds(newBadge.bounds)))) return@acquire null
+                if (newBadge != null) api.layers.setBadge.invoke(out, newBadge)
+                val candidateGeometry = Route3StaticIconGeometry.Layers(bounds(out.bounds), newBadge?.let { bounds(it.bounds) })
+                if (api.badge.invoke(out) !== newBadge || (newBadge != null && !eligibleBadge(newBadge)) ||
+                    !geometry.agreesWith(candidateGeometry)) return@acquire null
                 val after = source(icon, originalItem, allowBadge = true) ?: return@acquire null
                 if (!before.matches(after) || icon.screenVisibleRect() != sourceRect) return@acquire null
                 val result = StaticLayers(out, bits, scope, baseline.window, bounds(sourceRect), geometry.base)
@@ -117,7 +121,7 @@ internal class Route3WorkspaceIconCoreRead private constructor(
     }
 
     private class Source(val view: View, val cell: View, val container: View, val drawable: Drawable, val bmp: Bitmap,
-                         val badge: VectorDrawable?, val layers: Route3StaticIconGeometry.Layers?, val iconColor: Int) {
+                         val badge: VectorDrawable?, val layers: Route3StaticIconGeometry.Layers, val iconColor: Int) {
         private val generation = bmp.generationId
         fun matches(other: Source): Boolean = view === other.view && cell === other.cell && container === other.container &&
             drawable === other.drawable && bmp === other.bmp && generation == other.generation && badge === other.badge &&
@@ -158,24 +162,26 @@ internal class Route3WorkspaceIconCoreRead private constructor(
         if (container.javaClass !== api.containerType || !api.cellType.isInstance(cell) || cell.parent !== baseline.workspace ||
             api.children.invoke(cell) !== container) return null
         val drawable = boundDrawable(icon, originalItem, cell) ?: return null
-        if (drawable.javaClass !== api.drawableType || !drawable.isVisible || drawable.alpha != 255 || drawable.colorFilter != null ||
-            api.cover.invoke(drawable) != null || api.disabled.invoke(drawable) != false || api.layers.scale.invoke(drawable) != 1f ||
-            api.layers.transX.getFloat(drawable) != 0f || api.layers.transY.getFloat(drawable) != 0f ||
-            api.layers.subLayer.invoke(drawable) != null) return null
+        if (!ordinaryDrawable(drawable)) return null
         val rawBadge = api.badge.invoke(drawable)
-        val badge = rawBadge as? VectorDrawable
-        val layers = if (allowBadge) {
-            if (badge == null || badge.callback !== drawable || !eligibleBadge(badge) || api.layers.badgeVisible.invoke(drawable) != true) return null
-            Route3StaticIconGeometry.Layers(bounds(drawable.bounds), bounds(badge.bounds)).takeIf { it.valid() } ?: return null
-        } else {
-            if (rawBadge != null) return null
-            null
+        val badge = if (rawBadge == null) null else {
+            val vector = rawBadge as? VectorDrawable ?: return null
+            if (!allowBadge || vector.callback !== drawable || !eligibleBadge(vector) || api.layers.badgeVisible.invoke(drawable) != true) return null
+            vector
         }
+        val layers = Route3StaticIconGeometry.Layers(bounds(drawable.bounds), badge?.let { bounds(it.bounds) })
+        if (!layers.valid()) return null
         val bmp = api.bitmap.invoke(drawable) as? Bitmap ?: return null
         if (bmp.isRecycled || bmp.config != Bitmap.Config.ARGB_8888 || bmp.width !in 2..512 || bmp.height !in 2..512 ||
             bmp.colorSpace?.isSrgb != true || icon.tag !== originalItem) return null
         return Source(icon, cell, container, drawable, bmp, badge, layers, api.layers.iconColor.getInt(drawable))
     }
+
+    private fun ordinaryDrawable(drawable: Drawable): Boolean = drawable.javaClass === api.drawableType &&
+        drawable.isVisible && drawable.alpha == 255 && drawable.colorFilter == null &&
+        api.cover.invoke(drawable) == null && api.disabled.invoke(drawable) == false && api.layers.scale.invoke(drawable) == 1f &&
+        api.layers.transX.getFloat(drawable) == 0f && api.layers.transY.getFloat(drawable) == 0f &&
+        api.layers.subLayer.invoke(drawable) == null
 
     private class Api(loader: ClassLoader) {
         val iconType = loader.loadClass("com.android.launcher3.OplusBubbleTextView")

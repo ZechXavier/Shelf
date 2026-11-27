@@ -9,6 +9,15 @@ import org.junit.Test
 class Route3StaticIconGeometryTest {
     private val source = Layers(Bounds(10, 20, 70, 80), Bounds(48, 58, 70, 80))
 
+    @Test fun plainIconMustRemainUnbadgedAndKeepItsExactBase() {
+        val plain = source.copy(badge = null)
+        assertTrue(plain.valid())
+        assertTrue(plain.agreesWith(plain.copy()))
+        assertFalse(plain.agreesWith(source))
+        assertFalse(source.agreesWith(plain))
+        assertFalse(plain.agreesWith(plain.copy(base = Bounds(11, 20, 71, 80))))
+    }
+
     @Test fun onlyExactPlacementCountsEvenWhenBadgeSizeMatches() {
         assertTrue(source.agreesWith(Layers(Bounds(10, 20, 70, 80), Bounds(48, 58, 70, 80))))
         assertFalse(source.agreesWith(source.copy(badge = Bounds(47, 58, 69, 80))))
