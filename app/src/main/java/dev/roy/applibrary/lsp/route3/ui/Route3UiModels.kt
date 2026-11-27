@@ -77,11 +77,10 @@ internal class Route3NativeSearchGlyph(val drawable: Drawable, val ink: Int)
 internal enum class Route3AppOrigin { CategoryPreview, ExpandedCategory, Search }
 internal data class Route3AppPress(val key: Any, val origin: Route3AppOrigin, val categoryKey: Any?)
 
-/** A provider may deliver from any thread, including synchronously, and may return no handle.
- * The page rejects stale callbacks and invokes cancel on recycled rows/detach/dispose. Providers
- * must avoid doing expensive work synchronously in request(). */
+/** Every non-null delivery transfers a fresh independent drawable. Recycled/stale results are
+ * closed by the page; providers never pass a live drawable owned by the original Launcher view. */
 internal fun interface Route3IconProvider {
-    fun request(key: Any, result: (Drawable?) -> Unit): Route3IconRequest?
+    fun request(key: Any, result: (Route3OwnedIcon<Drawable>?) -> Unit): Route3IconRequest?
 }
 internal fun interface Route3IconRequest { fun cancel() }
 

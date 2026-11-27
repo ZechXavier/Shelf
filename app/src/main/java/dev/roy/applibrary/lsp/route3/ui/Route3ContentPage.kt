@@ -137,6 +137,7 @@ internal class Route3ContentPage(
     private var queryJob: Future<*>? = null
     private var queryDispatch: Runnable? = null
     private val pendingIcons = mutableSetOf<IconBinding>()
+    private val displayedIcons = mutableSetOf<IconBinding>()
     private var safeLeft = 0
     private var safeTop = 0
     private var safeRight = 0
@@ -356,7 +357,7 @@ internal class Route3ContentPage(
     }
 
     private fun cancelIcons() {
-        pendingIcons.toList().forEach { it.cancel() }
+        (pendingIcons + displayedIcons).toList().forEach { it.cancel() }
     }
 
     private fun cancelWork() {
@@ -370,10 +371,12 @@ internal class Route3ContentPage(
 
     private inner class IconBinding(val image: ImageView) {
         private var request: Route3IconRequest? = null
+        private val slot = Route3IconSlot<Drawable>(image::setImageDrawable)
         private var serial = 0L
+
         fun bind(app: Route3UiApp) {
             cancel()
-            image.setImageDrawable(copyIcon(app.icon))
+            image.setImageDrawable(copyIcon(app.icon)) // Static preview assets remain caller-owned.
             val provider = icons
             if (app.icon != null || provider == null || !attached || disposed) return
             val version = serial
@@ -381,18 +384,32 @@ internal class Route3ContentPage(
             val firstDelivery = java.util.concurrent.atomic.AtomicBoolean(false)
             pendingIcons.add(this)
             val handle = try {
-                provider.request(app.key) { drawable ->
-                    if (!firstDelivery.compareAndSet(false, true)) return@request
+                provider.request(app.key) { value ->
+                    if (!firstDelivery.compareAndSet(false, true)) {
+                        value?.close()
+                        return@request
+                    }
                     val delivery = Runnable {
-                        if (serial == version && !disposed && attached && generation == episode) {
-                            image.setImageDrawable(copyIcon(drawable))
+                        if (serial == version) {
                             request = null
                             pendingIcons.remove(this)
                         }
+                        if (serial == version && !disposed && attached && generation == episode && value?.value?.callback == null) {
+                            try {
+                                slot.deliver(value) // Keep the actual independent OEM drawable class.
+                                if (value != null && serial == version && attached && !disposed && generation == episode) displayedIcons.add(this)
+                                else if (value != null) slot.clear()
+                            } catch (_: Exception) {
+                                displayedIcons.remove(this)
+                            } catch (_: LinkageError) {
+                                displayedIcons.remove(this)
+                            }
+                        } else value?.close()
                     }
-                    // A provider may have just validated a platform snapshot on this UI turn.
-                    // Do not defer an already-main-thread result past another invalidation.
-                    if (Looper.myLooper() === Looper.getMainLooper()) delivery.run() else ui.post(delivery)
+                    // Providers delivering on UI have just checked current source authority. Do
+                    // not add a second event-loop turn that can invalidate those assumptions.
+                    if (Looper.myLooper() === Looper.getMainLooper()) delivery.run()
+                    else if (!ui.post(delivery)) value?.close()
                 }
             } catch (_: Exception) {
                 pendingIcons.remove(this)
@@ -402,13 +419,15 @@ internal class Route3ContentPage(
                 try { handle?.cancel() } catch (_: Exception) { }
             }
         }
+
         fun cancel() {
             serial++
             pendingIcons.remove(this)
+            displayedIcons.remove(this)
             val old = request
             request = null
             try { old?.cancel() } catch (_: Exception) { }
-            image.setImageDrawable(null)
+            slot.clear()
         }
     }
 

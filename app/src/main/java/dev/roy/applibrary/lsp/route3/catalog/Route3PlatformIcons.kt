@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import dev.roy.applibrary.lsp.route3.ui.Route3IconProvider
 import dev.roy.applibrary.lsp.route3.ui.Route3IconRequest
+import dev.roy.applibrary.lsp.route3.ui.Route3OwnedIcon
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.FutureTask
 import java.util.concurrent.ThreadPoolExecutor
@@ -27,11 +28,17 @@ internal class Route3PlatformIcons(
     private val ui = Handler(Looper.getMainLooper())
     private val requests = Route3VisibleIcons(Worker(), ui::post, ::load)
 
-    override fun request(key: Any, result: (Drawable?) -> Unit): Route3IconRequest? {
+    override fun request(key: Any, result: (Route3OwnedIcon<Drawable>?) -> Unit): Route3IconRequest? {
         checkMain()
         val identity = key as? CatalogAppKey ?: return null
         val current = authority(identity) ?: return null
-        val work = requests.request(identity, current, result) ?: return null
+        val work = requests.request(identity, current) { icon ->
+            result(icon?.let { drawable ->
+                Route3OwnedIcon(drawable) { value, published ->
+                    if (!published) (value as? BitmapDrawable)?.bitmap?.recycle()
+                }
+            })
+        } ?: return null
         return Route3IconRequest { checkMain(); work.cancel() }
     }
 
