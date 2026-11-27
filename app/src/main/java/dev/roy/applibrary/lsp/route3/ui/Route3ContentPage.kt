@@ -99,10 +99,11 @@ internal class Route3ContentPage(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
     private val adapter = ContentAdapter()
-    private var snapshot = Route3UiSnapshot(emptyList(), emptyList())
-    private var catalogMessage: String? = null
-    private var categoryKey: Any? = null
-    private var searching = false
+    private val navigation = Route3ContentNavigation()
+    private var data: Route3ContentData = Route3ContentData.Ready(Route3UiSnapshot(emptyList(), emptyList()))
+    private val snapshot get() = (data as? Route3ContentData.Ready)?.snapshot
+    private val categoryKey get() = navigation.category?.key
+    private val searching get() = navigation.searching
     private var suppressText = false
     private var generation = 0L
     private var attached = false
@@ -140,7 +141,7 @@ internal class Route3ContentPage(
         list.setRecyclerListener { recycled -> (recycled.tag as? RowHolder)?.release() }
         search.setOnFocusChangeListener { _, focused ->
             if (focused && !disposed && !searching && !suppressText) {
-                searching = true
+                navigation.enterSearch()
                 render()
             }
         }
@@ -148,7 +149,7 @@ internal class Route3ContentPage(
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 if (!suppressText && !disposed) {
-                    searching = true
+                    navigation.enterSearch()
                     render()
                 }
             }
@@ -158,13 +159,13 @@ internal class Route3ContentPage(
         applySafePadding()
     }
 
-    fun submit(content: Route3UiSnapshot, catalogMessage: String? = null) {
+    fun submit(content: Route3UiSnapshot) = submit(Route3ContentData.Ready(content))
+
+    fun submit(data: Route3ContentData) {
         checkMain()
         check(!disposed) { "Page was disposed" }
-        require(catalogMessage == null || content.apps.isEmpty()) { "Unavailable catalog must not retain rows" }
-        this.catalogMessage = catalogMessage
-        snapshot = content
-        if (snapshot.category(categoryKey) == null) categoryKey = null
+        this.data = data
+        navigation.onDataChanged(data)
         render()
     }
 
@@ -175,16 +176,16 @@ internal class Route3ContentPage(
     fun closeTopLayer(): Route3ContentBack {
         checkMain()
         if (disposed || !attached) return Route3ContentBack.None
-        return when {
-            searching -> {
+        return when (navigation.top) {
+            Route3ContentBack.SearchClosed -> {
                 exitSearch()
                 if (disposed || !attached || searching) Route3ContentBack.None else Route3ContentBack.SearchClosed
             }
-            snapshot.category(categoryKey) != null -> {
+            Route3ContentBack.CategoryClosed -> {
                 collapseCategory()
                 if (disposed || !attached || searching || categoryKey != null) Route3ContentBack.None else Route3ContentBack.CategoryClosed
             }
-            else -> Route3ContentBack.None
+            Route3ContentBack.None -> Route3ContentBack.None
         }
     }
 
@@ -198,7 +199,10 @@ internal class Route3ContentPage(
         cancelWork()
         icons = null
         adapter.replace(emptyList())
-        snapshot = Route3UiSnapshot(emptyList(), emptyList())
+        data = Route3ContentData.Unavailable("")
+        navigation.reset()
+        suppressText = true
+        search.text?.clear()
     }
 
     override fun onAttachedToWindow() {
@@ -230,13 +234,13 @@ internal class Route3ContentPage(
     }
 
     private fun collapseCategory() {
-        categoryKey = null
+        navigation.collapse()
         render()
         requestFocus()
     }
 
     private fun exitSearch() {
-        searching = false
+        navigation.exitSearch()
         suppressText = true
         try {
             search.text?.clear()
@@ -250,14 +254,14 @@ internal class Route3ContentPage(
     }
 
     private fun expand(group: Route3UiCategory) {
-        if (disposed || snapshot.category(group.key) !== group) return
-        categoryKey = group.key
+        if (disposed || snapshot?.category(group.key) !== group) return
+        navigation.expand(group)
         render()
         categoryTitle.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED)
     }
 
     private fun appPressed(app: Route3UiApp, origin: Route3AppOrigin, category: Any?) {
-        if (!disposed && snapshot.byKey[app.key] === app) {
+        if (!disposed && attached && snapshot?.byKey?.get(app.key) === app) {
             callbacks?.onAppPressed(Route3AppPress(app.key, origin, category))
         }
     }
@@ -268,23 +272,30 @@ internal class Route3ContentPage(
         generation++
         val episode = generation
         cancelIcons()
-        val group = snapshot.category(categoryKey)
+        if (disposed || generation != episode) return
+        val group = navigation.category
         back.visibility = if (group != null && !searching) VISIBLE else GONE
         categoryTitle.visibility = if (group != null && !searching) VISIBLE else GONE
         categoryTitle.text = group?.label.orEmpty()
         leaveSearch.visibility = if (searching) VISIBLE else GONE
-        status.text = catalogMessage ?: if (searching && attached) strings.loading else strings.empty
-        if (catalogMessage != null) {
+        val state = data
+        status.text = when (state) {
+            is Route3ContentData.Refreshing -> state.message
+            is Route3ContentData.Empty -> state.message
+            is Route3ContentData.Unavailable -> state.message
+            is Route3ContentData.Ready -> if (searching && attached) strings.loading else strings.empty
+        }
+        if (state !is Route3ContentData.Ready) {
             adapter.replace(emptyList())
             return
         }
+        val content = state.snapshot
         if (!searching) {
-            adapter.replace(snapshot.rows(categoryKey, false, "").orEmpty())
+            adapter.replace(content.rows(categoryKey, false, "").orEmpty())
             return
         }
         adapter.replace(emptyList()) // No stale clickable results while a new query is in flight.
         if (!attached || disposed) return
-        val content = snapshot
         val query = search.text?.toString().orEmpty()
         val dispatch = Runnable {
             queryDispatch = null
@@ -405,7 +416,7 @@ internal class Route3ContentPage(
                     holder.open.setOnClickListener { if (generation == boundGeneration) expand(row.category) }
                     holder.root.setOnClickListener { if (generation == boundGeneration) expand(row.category) }
                     holder.preview.forEachIndexed { index, binding ->
-                        val app = row.category.appKeys.getOrNull(index)?.let(snapshot.byKey::get)
+                        val app = row.category.appKeys.getOrNull(index)?.let { snapshot?.byKey?.get(it) }
                         binding.image.visibility = if (app == null) INVISIBLE else VISIBLE
                         binding.image.contentDescription = app?.label
                         binding.image.setOnClickListener(if (app == null) null else OnClickListener {

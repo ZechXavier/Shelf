@@ -12,13 +12,13 @@ import dev.roy.applibrary.lsp.route3.Route3Session
 import dev.roy.applibrary.lsp.route3.ui.Route3AppPress
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentBack
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentCallbacks
+import dev.roy.applibrary.lsp.route3.ui.Route3ContentData
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentPage
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentStrings
 import dev.roy.applibrary.lsp.route3.ui.Route3IconProvider
 import dev.roy.applibrary.lsp.route3.ui.Route3InsetPolicy
 import dev.roy.applibrary.lsp.route3.ui.Route3NativeColors
 import dev.roy.applibrary.lsp.route3.ui.Route3UiApp
-import dev.roy.applibrary.lsp.route3.ui.Route3UiSnapshot
 
 /** One explicit, mounted page's directory binding. The supplied factory registers no launcher
  * hooks. It must use a UI-serial callback dispatcher and hold no Activity. No construction or
@@ -52,7 +52,6 @@ internal class Route3CatalogPageBinding(
     private var accepted: CatalogSnapshot? = null
     private var starting = false
     private var closed = false
-    private val empty = Route3UiSnapshot(emptyList(), emptyList())
     private class IconScope(val snapshot: CatalogSnapshot, val keys: Set<CatalogAppKey>)
     private var iconScope: IconScope? = null
     private val platformIcons = if (icons == null) Route3PlatformIcons(context) { key ->
@@ -88,7 +87,7 @@ internal class Route3CatalogPageBinding(
         if (closed || starting || repository != null) return false
         starting = true
         try {
-            page.submit(empty, labels.reading)
+            page.submit(Route3ContentData.Refreshing(labels.reading))
             if (closed) return false
             val acquired = factory(CatalogSnapshotListener(::applySnapshot))
             if (closed) {
@@ -103,7 +102,7 @@ internal class Route3CatalogPageBinding(
             iconScope = null
             repository?.close()
             repository = null
-            if (!closed) page.submit(empty, labels.unavailable)
+            if (!closed) page.submit(Route3ContentData.Unavailable(labels.unavailable))
             return false
         } finally {
             starting = false
@@ -113,20 +112,24 @@ internal class Route3CatalogPageBinding(
     private fun applySnapshot(snapshot: CatalogSnapshot) {
         checkMain()
         if (closed || repository?.isCurrent(snapshot) != true || accepted === snapshot) return
-        val ready = if (snapshot.status == CatalogStatus.Ready) Route3CatalogPresentation.ready(
-            snapshot.entries, labels::group, app = { Route3UiApp(it.key, it.label) },
-            categoryOf = CatalogEntry::category, inCurrentProfile = { it.key.user == currentProfile },
-        ) else empty
-        if (closed || repository?.isCurrent(snapshot) != true) return
+        val source = requireNotNull(repository)
         accepted = null
-        val message = when (snapshot.status) {
-            CatalogStatus.Ready -> null
-            CatalogStatus.Empty -> labels.empty
-            CatalogStatus.Unknown -> if (snapshot.failure == null) labels.reading else labels.unavailable
-        }
-        iconScope = if (snapshot.status == CatalogStatus.Ready) IconScope(snapshot, snapshot.entries.mapTo(HashSet()) { it.key }) else null
-        page.submit(ready, message)
-        if (!closed && repository?.isCurrent(snapshot) == true) accepted = snapshot
+        iconScope = null
+        val update = try {
+            when (snapshot.status) {
+                CatalogStatus.Ready -> Route3ContentData.Ready(Route3CatalogPresentation.ready(
+                    snapshot.entries, labels::group, app = { Route3UiApp(it.key, it.label) },
+                    categoryOf = CatalogEntry::category, inCurrentProfile = { it.key.user == currentProfile },
+                ))
+                CatalogStatus.Empty -> Route3ContentData.Empty(labels.empty)
+                CatalogStatus.Unknown -> if (snapshot.failure == null) Route3ContentData.Refreshing(labels.reading)
+                    else Route3ContentData.Unavailable(labels.unavailable)
+            }
+        } catch (_: Exception) { Route3ContentData.Unavailable(labels.unavailable) }
+        if (closed || repository !== source || !source.isCurrent(snapshot)) return
+        if (update is Route3ContentData.Ready) iconScope = IconScope(snapshot, snapshot.entries.mapTo(HashSet()) { it.key })
+        page.submit(update)
+        if (!closed && repository === source && source.isCurrent(snapshot)) accepted = snapshot
     }
 
     override val view: View get() = page
