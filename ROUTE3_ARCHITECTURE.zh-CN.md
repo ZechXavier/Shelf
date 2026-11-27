@@ -1,0 +1,43 @@
+# Shelf 路线三：ColorOS 标准桌面的自有内容与宿主交接
+
+## 目标与范围
+
+标准桌面保持当前模式。Shelf 在同一个 Launcher Activity 的宿主窗口中提供自有资源库内容，优先使用 ColorOS 字体、颜色、图标与经过验证的原生资源。分类、搜索、文件夹与页面状态由 Shelf 所有；系统桌面、导航、实际应用窗口和 Quickstep 仍由宿主所有。该设计保留原有系统抽屉对象，避免复制抽屉控制器或在运行时交换 Launcher 的应用视图字段。
+
+当前目标只在离线工作区实现和验证。默认构建仍为无 Hook 的隔离版；`-PshelfLegacyClone` 和路线二观察工具均为历史用途。用户已授权路线三，但没有授权 Android shell、ADB、安装、重启、改桌面模式或远端发布。
+
+## 模块与所有权
+
+| 部分 | 持有状态 | 宿主交接 |
+|---|---|---|
+| 可见应用仓库 | `ComponentName + UserHandle`、标签、快照代次与错误状态 | 仅系统授予当前进程可见的 LauncherApps/activity 与 profile；受限或查询失败返回 Unknown，不伪装成完整空列表 |
+| 内容模型 | 分类、排序、查询、展开文件夹以及不持 View 的滚动位置 | 一个快照作为输入，更新/删除时按稳定身份重映射；旧查询不覆盖新快照 |
+| Shelf 页面 | 唯一自有 root 与可虚拟化的列表，适用系统主题与 insets | 懒创建，只有已验证可用的当前 Activity/window 和明确入口申请时附加；页面只移除自己的子 View |
+| 页面会话 | 当前 window identity、入口事务、已展示内容及失效代次 | 允许已证实的状态转移；pause/overview/rotation/disable/destroy 先让 token 失效，系统原生 Home 继续 |
+| 右侧输入 | 一条真实触摸序列 | 只在宿主已具备安全页面 slot 与手势交接合同后启用；CANCEL、重入与多个指针必须经故障注入；系统导航保留区始终由原生处理 |
+| 应用启动与返场 | 源身份和原生请求的短生命周期证据 | 启动先通过宿主验证过的路径；原生动画找不到可靠目标时使用宿主自身回退，不伪造 ItemInfo、cookie 或动画目标 |
+
+## 与 ONEXT 的关系
+
+ONEXT 使用 ColorOS `all_apps` 布局并创建新的容器、store、控制器，短暂改写 Launcher 的 `mAppsView`/`mAllAppsController` 和 StateManager handlers，并为 Standard 调整加载与 scoped mode 查询。这是原生组件的实际使用参考，不证明当前固件所有异步阶段都稳定。路线三先独立拥有内容和页面，逐个验证哪些原生视觉资源、图标和点击启动适合窄调用；不把整套抽屉对象作为页面承载。来源：[原生页面源码](https://github.com/MiToverG422/ONextBox/blob/0e7eaaa9f53ad0cf92aaece54f5adf1fb23962a6/app/src/main/java/com/mi/onextbox/lsp/LauncherCategoryPanel.kt)、[入口与状态源码](https://github.com/MiToverG422/ONextBox/blob/0e7eaaa9f53ad0cf92aaece54f5adf1fb23962a6/app/src/main/java/com/mi/onextbox/lsp/LauncherCategoryPageHooker.kt)。
+
+## 首个 Home 与页面 slot
+
+版本 17 的录屏显示还没进入资源库时，从 Shelf 设置页就无法回桌面；具体根因尚无现场系统日志。因而初始化时不能创建页面、加载应用、改变视图层级或拦截原生事件。用户明确要求路线三，但这些代码仍需默认隔离。先在独立可恢复环境证明「未使用 Shelf 时的普通 Home」及目标窗口生命周期，再验证最小 slot 的添加/删除、正常 Home 和后台回前台。仅凭 `onResume`、进程存在、Binder 心跳或窗口焦点不足以证明 Home 画面已呈现。
+
+本机 APK 的 `Launcher.getDragLayer()` 返回 `OplusDragLayer`，继承自 `BaseDragLayer` / `InsettableFrameLayout`。仅从类型判断满足 `FrameLayout`。已读 OEM `InsettableFrameLayout` 的 `addView` 会把宿主 `mInsets` 写入非 Insettable 子 View 的 layout margin，随后 `setInsets` 也会调整；页面再按 WindowInsets 添加同一边距可能重复。BaseDragLayer 的触摸先由宿主浮层和控制器判断，dispatch 返回值也不能证明 Shelf 收到完整流；它有自定义 child 绘制顺序。必须在独立环境核对坐标空间、布局、z-order 与首个 Home。新增 surface helper 尚未注册到模块，也没有任何默认入口；不得将它视为已经可用。
+
+## 推进顺序
+
+1. 纯会话与输入模型：取消、同步重入、重复回调、window 更换、native takeover 先做故障注入。
+2. 独立应用仓库与搜索/分类投影：不绑系统桌面生命周期，每次快照精确区分 Unknown 和 Empty；异步回调不能跨代污染 UI。
+3. 自有页面最小 UI：仅在构造函数接收数据、图标与 click callback，不主动启动应用。先用离线示例验证布局和无障碍。
+4. 标准模式 slot 评估及实验入口：先确认普通 Home 无干预，再只测出现/取消/退出，无全局字段替换。
+5. 系统交互：把搜索/IME、文件夹、Back、Home、Overview、应用启动和原生返场逐一验证并明确回退；独立测试机结果以前不发布安装包。
+
+## 记录
+
+- 2026-11-27 09:27 北京时间，用户明确选择路线三。本地 `route3-coloros` 工作树从 `route2-native-content` 已提交基线分出；原路线二有未提交的暂停 Demo 文件，留在原工作树，没有覆盖或混入新分支。
+- 09:27 起实现了可见应用仓库、自有内容页、窗口会话、页面几何和独立子视图租约。页面接受最多两组明确的示例分类，按需复用列表行，搜索仍覆盖传入的全部应用。目录只反映 LauncherApps 对宿主给出的可见清单；原生图标尚未接入，点击只发业务事件。
+- 下一步：先把现有目录与内容页接成不触及系统桌面的独立预览，验证数据更新与 UI 释放；再明确实验适配器的精确 `getDragLayer()` 实例校验、宿主已应用的 Insets、未提交预览的可点击／无障碍限制以及首个 Home 的独立呈现证据。View 租约本身既不识别手势，也不证明页面已呈现；不接管系统导航或 App 返回。
+- 夜间 01:19–08:15 会话中断，没有持续开发证据；原请求的八小时有效迭代尚未完成。
