@@ -6,7 +6,7 @@ package dev.roy.applibrary.lsp.route3
 internal class Route3Session(private val window: Any, private val host: Host) {
     class Token internal constructor()
     class Authorization internal constructor() { internal var used = false }
-    enum class Phase { Idle, Preparing, Preview, Committing, Visible, Launching, AwaitingForeground, Away, Returning, Releasing, Unavailable, Disposed }
+    enum class Phase { Idle, Preparing, Preview, Committing, Visible, Launching, AwaitingForeground, Releasing, Unavailable, Disposed }
     enum class SystemDestination { Home, Overview }
     enum class Navigation { Native, CloseSearch, CloseFolder }
     enum class ReleaseReason { Cancelled, PrepareFailed, CommitFailed, HostFailed, SystemNavigation, Pause, Configuration, Disabled, Disposed }
@@ -131,11 +131,8 @@ internal class Route3Session(private val window: Any, private val host: Host) {
         return result
     }
 
-    /** Observe OEM request/task transitions while this window generation remains uninterrupted.
-     * A request accepted by OEM does not mean app foreground. Normal app launch commonly pauses
-     * Launcher; onPause disposes this generation, so these callbacks do not implement cross-pause
-     * return. That requires an independent non-View business snapshot, a new session and fresh
-     * externally verified Home evidence. No such restoration is performed by this class. */
+    /** A returned request blocks more clicks but proves neither task foreground nor return.
+     * Pause still destroys the page. Separate passive diagnostics never change this session. */
     fun onOemLaunchRequested(token: Token): Boolean {
         if (!matches(token, Phase.Visible) || inHost || draining) return false
         internalPhase = Phase.Launching
@@ -153,25 +150,6 @@ internal class Route3Session(private val window: Any, private val host: Host) {
     fun onLaunchUncertain(token: Token): Boolean {
         if (!isDispatchingLaunch(token)) return false
         finish(ReleaseReason.HostFailed)
-        return true
-    }
-
-    /** The adapter correlates this observation to the real task and user; no foreground is inferred
-     * from an accepted launch or from an Activity pause. */
-    fun onOemForegroundObserved(token: Token): Boolean {
-        if (!matches(token, Phase.AwaitingForeground)) return false
-        internalPhase = Phase.Away
-        return true
-    }
-    fun onOemReturnStarted(token: Token): Boolean {
-        if (!matches(token, Phase.Away)) return false
-        internalPhase = Phase.Returning
-        return true
-    }
-    /** Caller supplies actual same-window OEM completion; this does not choose the return target. */
-    fun onOemReturnCompleted(token: Token, observedWindow: Any, success: Boolean): Boolean {
-        if (!matches(token, Phase.Returning) || observedWindow !== window) return false
-        if (success) internalPhase = Phase.Visible else finish(ReleaseReason.HostFailed)
         return true
     }
 
@@ -223,7 +201,7 @@ internal class Route3Session(private val window: Any, private val host: Host) {
             if (disposed && !draining && cleanup == null) internalPhase = Phase.Disposed
             return
         }
-        val shouldCancel = internalPhase in setOf(Phase.Preparing, Phase.Preview, Phase.Committing, Phase.Launching, Phase.Returning)
+        val shouldCancel = internalPhase in setOf(Phase.Preparing, Phase.Preview, Phase.Committing, Phase.Launching)
         cleanup = Cleanup(old, reason, shouldCancel)
         internalPhase = if (disposed) Phase.Disposed else Phase.Releasing
         if (!inHost && !draining) drainCleanup()

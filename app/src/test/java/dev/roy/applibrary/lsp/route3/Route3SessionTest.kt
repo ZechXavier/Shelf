@@ -139,17 +139,18 @@ class Route3SessionTest {
         }
     }
 
-    @Test fun launchAcceptanceRequiresSeparateForegroundAndReturnObservation() {
-        val t = visible(); assertTrue(session.onOemLaunchRequested(t)); assertTrue(session.onOemLaunchResult(t,true))
-        assertEquals(Route3Session.Phase.AwaitingForeground,session.phase)
-        assertFalse(session.onOemReturnStarted(t)); assertTrue(session.onOemForegroundObserved(t))
-        assertTrue(session.onOemReturnStarted(t)); assertFalse(session.onOemReturnCompleted(t,Any(),true))
-        assertTrue(session.onOemReturnCompleted(t,window,true)); assertEquals(Route3Session.Phase.Visible,session.phase)
+    @Test fun returnedLaunchDoesNotReusePageForAnyFurtherNavigation() {
+        val t = visible(); assertTrue(session.onOemLaunchRequested(t)); assertTrue(session.onOemLaunchResult(t, true))
+        assertEquals(Route3Session.Phase.AwaitingForeground, session.phase)
+        assertFalse(session.onOemLaunchRequested(t))
+        assertEquals(Route3Session.Navigation.Native, session.back(t))
+        assertTrue(session.revokeEntry(t))
+        assertEquals("release:Cancelled", host.calls.last())
     }
 
     @Test fun pauseDuringLaunchInvalidatesCallbacksAndDoesNotRestoreOemState() {
         val t=visible(); session.onOemLaunchRequested(t); session.onPause()
-        assertFalse(session.onOemLaunchResult(t,true)); assertFalse(session.onOemReturnStarted(t))
+        assertFalse(session.onOemLaunchResult(t,true))
         assertEquals(Route3Session.Phase.Disposed,session.phase)
         assertEquals(listOf("prepare","commit","cancel","release:Pause"),host.calls)
     }
@@ -158,8 +159,7 @@ class Route3SessionTest {
         val old = visible()
         assertTrue(session.onOemLaunchRequested(old))
         session.onPause()
-        assertFalse(session.onOemForegroundObserved(old))
-        assertFalse(session.onOemReturnCompleted(old, window, true))
+        assertFalse(session.onOemLaunchResult(old, true))
         val newSession = Route3Session(window, Host())
         newSession.setEnabled(true)
         assertNull(newSession.authorizeEntry(window))
@@ -168,7 +168,7 @@ class Route3SessionTest {
         val freshAuthorization = requireNotNull(newSession.authorizeEntry(window))
         val fresh = requireNotNull(newSession.begin(window, freshAuthorization, true))
         assertNotSame(old, fresh)
-        assertFalse(newSession.onOemReturnCompleted(old, window, true))
+        assertFalse(newSession.onOemLaunchResult(old, true))
     }
 
     @Test fun cleanupFailureQuarantinesEvenIfLaterReleaseSucceeds() {
