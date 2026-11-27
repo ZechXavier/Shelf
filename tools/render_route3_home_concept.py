@@ -41,40 +41,64 @@ ICONS.update({
     'health': ('#f7788f', '<path d="M12 20S3 15 3 9.3a4.5 4.5 0 0 1 9-1 4.5 4.5 0 0 1 9 1c0 5.7-9 10.7-9 10.7Z" fill="white"/>'),
 })
 GROUPS = (
-    ('社交', 'chat contacts mail call people'),
-    ('影像与影音', 'photo music camera video mic cut'),
-    ('效率工具', 'notes calendar files calc tasks doc'),
-    ('地图与导航', 'maps train pin wheel compass ticket'),
-    ('游戏', 'game blocks bolt star target chess'),
-    ('其他应用', 'clock cloud tools health'),
+    ('社交通讯', 'chat contacts mail call people video mic'),
+    ('工具', 'notes files doc calc tasks clock cloud'),
+    ('拍摄美化', 'camera photo cut maps pin'),
+    ('影音娱乐', 'video music mic photo cloud files'),
+    ('游戏', 'game blocks bolt star'),
+    ('出行导航', 'maps train compass wheel ticket pin'),
 )
 
-W, H = 390, 824
+W, H = 390, 844
+BOARD = 169
+PADDING = 14
+CELL = 63
+STEP = 78
+MINI = 26
+MINI_STEP = 33
+
+
+def folder_icons(names):
+    """Share the Android overview's <=4 direct / >4 overflow rule."""
+    entries = names.split()
+    if len(entries) <= 4:
+        return [(key,) for key in entries]
+    return [(key,) for key in entries[:3]] + [tuple(entries[3:7])]
+
 
 def concept():
     print(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W * 2}" height="{H * 2}" viewBox="0 0 {W} {H}" role="img" aria-labelledby="title desc">')
-    print('<title id="title">Shelf 应用资源库 · 分类首页视觉稿</title><desc id="desc">深色双列桌面式分组；每组显示等大的示例图标，底部分类名称打开分组。非真机截图。</desc>')
+    print('<title id="title">Shelf 首页布局预览</title><desc id="desc">按用户参考，双列文件夹、2×2 大格和右下缩略入口。插画图标与底板仅供结构预览，非真机截图。</desc>')
     print('''<defs>
-    <linearGradient id="wall" x2="20%" y2="100%"><stop offset="0" stop-color="#202737"/><stop offset=".42" stop-color="#1c202b"/><stop offset="1" stop-color="#171a23"/></linearGradient>
-    <linearGradient id="folder" x2="55%" y2="100%"><stop offset="0" stop-color="#343a4a"/><stop offset="1" stop-color="#282e3c"/></linearGradient>
+    <linearGradient id="wall" x2="65%" y2="100%"><stop offset="0" stop-color="#1f3554"/><stop offset=".44" stop-color="#324d69"/><stop offset="1" stop-color="#1b2b3f"/></linearGradient>
+    <radialGradient id="light"><stop offset="0" stop-color="#b0c6d6" stop-opacity=".34"/><stop offset="1" stop-color="#6d9bbd" stop-opacity="0"/></radialGradient>
+    <linearGradient id="folder" x2="15%" y2="100%"><stop offset="0" stop-color="#f3f7ff" stop-opacity=".18"/><stop offset="1" stop-color="#dbe9ff" stop-opacity=".10"/></linearGradient>
     <style>text {font-family:'OPPO Sans 4.0 SC','Noto Sans CJK SC',sans-serif}</style>
     </defs>''')
     print(f'<rect width="{W}" height="{H}" fill="url(#wall)"/>')
-    text(24, 26, '9:41', 13, '#f4f6fc', 'start', 600)
-    print('<g transform="translate(318 19)" fill="#f4f6fc"><rect x="0" y="5" width="2.5" height="4" rx="1"/><rect x="4.5" y="2" width="2.5" height="7" rx="1"/><rect x="9" width="2.5" height="9" rx="1"/><path d="M19 2q6-5 12 0m-10 3q4-3 8 0m-6 2q2-1 4 0" fill="none" stroke="#f4f6fc" stroke-width="1.4" stroke-linecap="round"/><rect x="39" y="0" width="13" height="9" rx="2" fill="none" stroke="#f4f6fc"/><rect x="41" y="2" width="9" height="5" rx="1"/><rect x="53" y="3" width="1.5" height="3" rx=".7"/></g>')
-    text(22, 70, '应用资源库', 29, '#f5f6fa', 'start', 600)
-    print('<rect x="20" y="90" width="350" height="46" rx="23" fill="#303646" stroke="#414859" stroke-width=".7"/><circle cx="42" cy="111" r="6" stroke="#b6bfd1" stroke-width="1.7" fill="none"/><path stroke="#b6bfd1" stroke-width="1.7" stroke-linecap="round" d="m46.5 115.5 4 4"/>')
-    text(61, 119, '搜索应用', 15, '#c1c8d6', 'start')
-    for i, (label, apps) in enumerate(GROUPS):
-        x, y = 20 + (i % 2) * 181, 157 + (i // 2) * 188
-        print(f'<g transform="translate({x} {y})"><rect width="169" height="128" rx="28" fill="url(#folder)" stroke="#485064" stroke-width=".65"/>')
-        for k, name in enumerate(apps.split()):
-            icon(name, 15 + (k % 3) * 51.5, 19 + (k // 3) * 54, 36)
-        text(79.5, 156, label, 15, '#edf0f8', 'middle', 500)
-        edge = 79.5 + len(label) * 7.5 + 8
-        print(f'<path d="M{edge} 148l3.5 3.5-3.5 3.5" fill="none" stroke="#aeb7ca" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>')
+    print('<ellipse cx="310" cy="440" rx="280" ry="510" fill="url(#light)"/>')
+    # Canvas reserves the window's top/bottom space but does not simulate system status/nav bars.
+    print('<rect x="20" y="58" width="350" height="48" rx="24" fill="#f2f6ff" fill-opacity=".16" stroke="#dce8fc" stroke-opacity=".20" stroke-width=".8"/>')
+    print('<circle cx="43" cy="81" r="7" stroke="#d4dfef" stroke-width="1.8" fill="none"/><path stroke="#d4dfef" stroke-width="1.8" stroke-linecap="round" d="m48.2 86.2 5 5"/>')
+    text(66, 88, '搜索应用', 17, '#d4dfef', 'start')
+    for index, (label, apps) in enumerate(GROUPS):
+        x, y = 20 + (index % 2) * 181, 126 + (index // 2) * 217
+        cells = folder_icons(apps)
+        print(f'<g data-category="{escape(label)}" transform="translate({x} {y})">')
+        print(f'<rect width="{BOARD}" height="{BOARD}" rx="28" fill="url(#folder)" stroke="#e4eeff" stroke-opacity=".24" stroke-width=".8"/>')
+        for slot, entries in enumerate(cells):
+            xx, yy = PADDING + (slot % 2) * STEP, PADDING + (slot // 2) * STEP
+            kind = 'direct' if len(entries) == 1 and (len(apps.split()) <= 4 or slot < 3) else 'overflow'
+            print(f'<g data-slot="{slot}" data-role="{kind}" transform="translate({xx} {yy})">')
+            if kind == 'direct':
+                icon(entries[0], 0, 0, CELL)
+            else:
+                for mini_index, key in enumerate(entries):
+                    icon(key, 2 + (mini_index % 2) * MINI_STEP, 2 + (mini_index // 2) * MINI_STEP, MINI)
+            print('</g>')
+        text(BOARD / 2, BOARD + 27, label, 15, '#f2f5fc', 'middle', 500)
         print('</g>')
-    print('<rect x="140" y="802" width="110" height="4" rx="2" fill="#e9edf7" opacity=".84"/>')
+    text(W / 2, 819, '布局预览 · 示例图标与参考底板', 11, '#c4d0e1', 'middle')
     print('</svg>')
 
 
