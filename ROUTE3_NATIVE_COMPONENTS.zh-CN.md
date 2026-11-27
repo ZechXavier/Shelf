@@ -41,6 +41,12 @@
 
 这里只复制已解析、普通无徽标无盖层的 `OplusFastBitmapDrawable` 底层 sRGB 位图，拒绝低清占位、非预期子类、灰显、带颜色滤镜、体积超限或来源变化；不执行 OEM `draw`、不改变原图 bounds、不会替换或重贴标签。结果仅是对照用的不可变基础像素，**不是完整桌面图标、动态反馈、主题对齐或实机显示证据**。当前没有可调用它的采集入口；带原生蒙版分层、主题子类或资料徽标的真正显示还需保真路径，不能靠此探针绕过验收。
 
+## 原生大文件夹静态材质（未注册）
+
+`OplusPreviewBackground` 的静态分支按壁纸判断、设备 Taskbar 支持、主题资源和 span 选择背景；活跃样式也可能是主题图层或由 OEM 注册管理的实时模糊。`getNormalDrawable` 会修改自己的圆角／背景组件，`drawBackground` 还会用 DeviceProfile、scale 和路径改变裁剪与 bounds。因此标称 28dp 及背景色不是「当前桌面最终观感」；不能调用这条原生渲染链作为只读查询，也不能用同色静态形状替换模糊或主题分支。
+
+先接入保存固件中可独立加载的四个 **without_smooth** 大文件夹静态 XML 资源。只接受调用方独立确认的同窗、同外观代次、同 density 的原生 2×2 静态选择。使用当前 Launcher 资源表加载自有的 `GradientDrawable` 副本并复验形状、原生颜色引用、圆角值，提供同资源表图标尺寸和内边距，不改原生 View 或背景。原始 Drawable 半透明，只有背景、实际裁剪和呈现也验证后才可用作可见 Shelf 材质。模糊、第三方主题层、平滑 OEM 路径或者未知状态不走静态回退。现在没有采集器、没有挂载这套材质，未达 ONEXT 实机对照标准。结构复验工具是 [check_route3_folder_resources.py](tools/check_route3_folder_resources.py)。
+
 ## 与 ONEXT 将如何对照
 
 ONEXT 在原生 `all_apps` 环境里使用原生控件，证明这是有价值的视觉及操作基准，但不证明同一个组件在标准桌面新父级中也能独立工作。Shelf 不复制该抽屉容器、不交换 `mAppsView` 或原生 controller，不把路线三没实现的部分称作更稳定。
