@@ -3,7 +3,7 @@ package dev.roy.shelf.route3lab
 import android.app.Activity
 import android.content.SharedPreferences
 import android.content.Intent
-import android.content.res.Resources
+import android.app.ComponentCaller
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,19 +21,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  * executes once. A page is created only for a fresh, authenticated, explicit open request. */
 class HostLabEntry : XposedModule() {
     private val installed = AtomicBoolean()
-    private val verifying = AtomicBoolean()
     private val gate = LabRequestGate()
-    private data class Proof(val issued: Long, val nonce: String, val resources: Resources, val edge: Boolean)
     private val edge = HostEdgeEntry()
     private var edgeEnabled = false
-    private var edgeResources: Resources? = null
     private var mount: HostLabPanel? = null
     private var attempt = 0L
     private var lastSeenRequest: String? = null
     private var preferences: SharedPreferences? = null
     private var configRevision = 0L
     private var moduleProcess = "unreported"
-    private var resourceLookup = false
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == LabRequest.EDGE || key == null) {
             Handler(Looper.getMainLooper()).post { refreshConfiguration() }
@@ -72,20 +68,6 @@ class HostLabEntry : XposedModule() {
         }, "Shelf-configuration").start()
     }
 
-    private fun prepareResources(activity: Activity) {
-        if (edgeResources != null || resourceLookup) return
-        resourceLookup = true
-        val app = activity.applicationContext
-        Thread({
-            val resources = runCatching { app.packageManager.getResourcesForApplication(moduleApplicationInfo) }
-                .onFailure { log(android.util.Log.ERROR, "Shelf", "resource lookup failed", it) }.getOrNull()
-            Handler(Looper.getMainLooper()).post {
-                resourceLookup = false
-                if (resources != null) edgeResources = resources
-            }
-        }, "Shelf-resources").start()
-    }
-
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
         if (param.packageName != LabRequest.LAUNCHER) return
         log(android.util.Log.INFO, "Shelf", "package ready process=$moduleProcess first=${param.isFirstPackage}")
@@ -95,11 +77,10 @@ class HostLabEntry : XposedModule() {
             val owner = param.classLoader.loadClass(LabRequest.ACTIVITY)
             val entry = owner.getDeclaredMethod("onNewIntent", Intent::class.java)
             val create = owner.getDeclaredMethod("onCreate", Bundle::class.java)
-            val resume = owner.getDeclaredMethod("onResume")
             val pause = owner.getDeclaredMethod("onPause")
             val back = owner.getDeclaredMethod("onBackPressed")
             val touch = owner.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)
-            check(listOf(entry, create, resume, pause, back).all { it.returnType == Void.TYPE })
+            check(listOf(entry, create, pause, back).all { it.returnType == Void.TYPE })
             hooks += hook(pause).intercept(XposedInterface.Hooker { chain ->
                 val activity = chain.thisObject as? Activity
                 if (Looper.myLooper() === Looper.getMainLooper()) {
@@ -121,35 +102,32 @@ class HostLabEntry : XposedModule() {
             hooks += hook(touch).intercept(XposedInterface.Hooker { chain ->
                 val activity = chain.thisObject as? Activity
                 val event = chain.getArg(0) as? MotionEvent
-                val resources = edgeResources
-                if (!edgeEnabled || resources == null || mount != null || activity == null || event == null) chain.proceed()
+                if (!edgeEnabled || mount != null || activity == null || event == null) chain.proceed()
                 else edge.dispatch(activity, event, { chain.proceed() }) { live ->
-                    if (edgeEnabled && mount == null && edgeResources === resources) {
-                        mount = HostLabPanel.open(live, Handler(Looper.getMainLooper()), resources, { closed ->
+                    if (edgeEnabled && mount == null) {
+                        mount = HostLabPanel.open(live, Handler(Looper.getMainLooper()), { closed ->
                             if (mount === closed) mount = null
                         }, null)
                     }
                 }
             })
-            for (lifetime in listOf(create, resume)) {
-                hooks += hook(lifetime).intercept(XposedInterface.Hooker { chain ->
-                    val result = chain.proceed()
-                    try {
-                        val activity = chain.thisObject as? Activity
-                        if (activity != null) prepareResources(activity)
-                        val intent = activity?.intent
-                        if (activity != null && intent?.hasExtra(LabRequest.EXTRA) == true) maybeRequest(activity, intent)
-                    } catch (failure: Exception) { log(android.util.Log.ERROR, "Shelf", "request reception failed", failure) }
-                    catch (failure: LinkageError) { log(android.util.Log.ERROR, "Shelf", "request reception failed", failure) }
-                    result
-                })
-            }
+            hooks += hook(create).intercept(XposedInterface.Hooker { chain ->
+                val result = chain.proceed()
+                try {
+                    val activity = chain.thisObject as? Activity
+                    val intent = activity?.intent
+                    if (activity != null && intent?.hasExtra(LabRequest.EXTRA) == true) {
+                        maybeRequest(activity, intent) { activity.initialCaller }
+                    }
+                } catch (failure: Exception) { log(android.util.Log.ERROR, "Shelf", "initial request failed", failure) }
+                result
+            })
             hooks += hook(entry).intercept(XposedInterface.Hooker { chain ->
                 val result = chain.proceed()
                 try {
                     val activity = chain.thisObject as? Activity
                     val intent = chain.getArg(0) as? Intent
-                    if (activity != null && intent != null) maybeRequest(activity, intent)
+                    if (activity != null && intent != null) maybeRequest(activity, intent) { activity.currentCaller }
                 } catch (_: Exception) { } catch (_: LinkageError) { }
                 result
             })
@@ -171,61 +149,41 @@ class HostLabEntry : XposedModule() {
         try { page?.close() } catch (_: Exception) { } catch (_: LinkageError) { }
     }
 
-    private fun maybeRequest(activity: Activity, intent: Intent) {
+    private fun maybeRequest(activity: Activity, intent: Intent, caller: () -> ComponentCaller) {
         if (Looper.myLooper() !== Looper.getMainLooper() || intent.action != Intent.ACTION_MAIN ||
-            !intent.hasCategory(Intent.CATEGORY_HOME) || (intent.component != null &&
-                (intent.component?.className != LabRequest.ACTIVITY || intent.component?.packageName != LabRequest.LAUNCHER))) return
-        val nonce = intent.getStringExtra(LabRequest.EXTRA)?.takeIf { it.length == 36 }
-        if (nonce != null && nonce == lastSeenRequest) return
+            !intent.hasCategory(Intent.CATEGORY_HOME)) return
+        val nonce = intent.getStringExtra(LabRequest.EXTRA)
+        if (nonce == null) { attempt++; edge.reset(); closePage(); return }
+        if (nonce == lastSeenRequest) return
+        val reply = intent.getParcelableExtra(LabRequest.RESULT, ResultReceiver::class.java)
+        reply?.send(1, null)
+        val trusted = runCatching {
+            val identity = caller()
+            LabRequest.isShelfCaller(identity.`package`, identity.uid, moduleApplicationInfo.uid)
+        }.getOrDefault(false)
+        if (!trusted) {
+            reply?.send(9, null); return
+        }
+        val issued = intent.getLongExtra(LabRequest.ISSUED, 0L)
+        if (!LabRequest.fresh(SystemClock.uptimeMillis(), issued)) { reply?.send(10, null); return }
+        if (!gate.claim(SystemClock.uptimeMillis(), issued, nonce, nonce)) { reply?.send(11, null); return }
+        lastSeenRequest = nonce
         val generation = ++attempt
         edge.reset()
         closePage()
-        if (nonce == null) return
-        lastSeenRequest = nonce
-        val reply = intent.getParcelableExtra(LabRequest.RESULT, ResultReceiver::class.java)
-        reply?.send(1, null)
-        if (!verifying.compareAndSet(false, true)) { reply?.send(5, null); return }
-        val ref = WeakReference(activity)
-        val main = Handler(Looper.getMainLooper())
-        try {
-            Thread({
-                val proof = runCatching {
-                    val live = ref.get() ?: return@runCatching null
-                    if (live.packageManager.getPackageInfo(LabRequest.LAUNCHER, 0).longVersionCode != LabRequest.VERSION) {
-                        reply?.send(4, null)
-                        return@runCatching null
-                    }
-                    val issued = getRemotePreferences(LabRequest.GROUP).all
-                    val time = issued[LabRequest.ISSUED] as? Long ?: return@runCatching null
-                    val expected = issued[LabRequest.NONCE] as? String ?: return@runCatching null
-                    if (expected != nonce || !LabRequest.fresh(SystemClock.uptimeMillis(), time)) return@runCatching null
-                    Proof(time, expected, live.packageManager.getResourcesForApplication(moduleApplicationInfo), issued[LabRequest.EDGE] == true)
-                }.getOrNull()
-                if (!main.post {
-                    verifying.set(false)
-                    val live = ref.get() ?: return@post
-                    if (generation == attempt && proof != null && gate.claim(SystemClock.uptimeMillis(), proof.issued, proof.nonce, nonce)) {
-                        edgeEnabled = proof.edge
-                        edgeResources = proof.resources
-                        startPanel(live, proof.issued, generation, main, proof.resources, reply)
-                    } else reply?.send(5, null)
-                }) verifying.set(false)
-            }, "Shelf-request").start()
-        } catch (_: Exception) {
-            verifying.set(false)
-            reply?.send(8, null)
-        }
+        // Only the OS-authenticated module app can set this in the open request.
+        edgeEnabled = intent.getBooleanExtra(LabRequest.EDGE, edgeEnabled)
+        startPanel(activity, generation, Handler(Looper.getMainLooper()), reply)
     }
 
-    private fun startPanel(activity: Activity, issued: Long, generation: Long, main: Handler,
-                           resources: Resources, reply: ResultReceiver?) {
+    private fun startPanel(activity: Activity, generation: Long, main: Handler, reply: ResultReceiver?) {
         val ref = WeakReference(activity)
         var remaining = 24
         val retry = object : Runnable {
             override fun run() {
                 val live = ref.get() ?: return
-                if (generation != attempt || !LabRequest.fresh(SystemClock.uptimeMillis(), issued) || live.isFinishing || live.isDestroyed) {
-                    reply?.send(5, null)
+                if (generation != attempt || live.isFinishing || live.isDestroyed) {
+                    reply?.send(12, null)
                     return
                 }
                 if (mount?.closed == false) return
@@ -235,7 +193,7 @@ class HostLabEntry : XposedModule() {
                     return
                 }
                 try {
-                    val opened = HostLabPanel.open(live, main, resources, { closedPanel ->
+                    val opened = HostLabPanel.open(live, main, { closedPanel ->
                         if (mount === closedPanel) mount = null
                     }, reply)
                     if (opened != null && generation == attempt && !opened.closed && mount == null) {

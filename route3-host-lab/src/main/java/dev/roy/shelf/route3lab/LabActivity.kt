@@ -21,9 +21,7 @@ import java.util.UUID
 
 class LabActivity : Activity() {
     private var service: XposedService? = null
-    private var sending = false
     private var resumed = false
-    private var episode = 0L
     private val settingWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
     private lateinit var launcherInfo: TextView
@@ -57,7 +55,6 @@ class LabActivity : Activity() {
 
     override fun onPause() {
         resumed = false
-        episode++
         super.onPause()
     }
 
@@ -138,7 +135,7 @@ class LabActivity : Activity() {
     }
 
     private fun armOne() {
-        if (sending || isFinishing || isDestroyed || !resumed) return
+        if (isFinishing || isDestroyed || !resumed) return
         val installed = launcherVersion() ?: run {
             status.text = "读取 Launcher 信息失败，原因见上方。"
             return
@@ -147,39 +144,12 @@ class LabActivity : Activity() {
             status.text = "当前 ${installed.versionName}（${installed.longVersionCode}）与已核对的固件不同。请复制当前诊断发回，以便适配。"
             return
         }
-        val framework = service ?: run { status.text = "先在框架管理器启用本实验。"; return }
-        status.text = "正在准备一次性请求…"
-        val nonce = UUID.randomUUID().toString()
+        if (service == null) { status.text = "框架服务尚未连接。"; return }
+        // Share the real caller identity for this explicit launch only. No cross-process
+        // preference round-trip is required to authorize the click.
         val issued = SystemClock.uptimeMillis()
-        val requestEpisode = episode
-        val enableEdge = edgeEntry.isChecked
-        getSharedPreferences("last_request", MODE_PRIVATE).edit().putLong("issued", issued)
-            .putString("status", "正在准备请求…").apply()
-        // The protected remote preference prevents an arbitrary caller from arming via an Intent.
-        sending = true
-        try { Thread({
-            val saved = runCatching {
-                framework.getRemotePreferences(LabRequest.GROUP).edit()
-                    .putString(LabRequest.NONCE, nonce).putLong(LabRequest.ISSUED, issued)
-                    .putBoolean(LabRequest.EDGE, enableEdge).commit()
-            }
-            runOnUiThread {
-                sending = false
-                if (isDestroyed || isFinishing) return@runOnUiThread
-                val failure = saved.exceptionOrNull()
-                when {
-                    episode != requestEpisode || !resumed -> status.text = "准备期间已离开实验 App，请返回后重新发起。"
-                    failure != null -> status.text = "框架请求同步失败 · ${failure.javaClass.simpleName}"
-                    saved.getOrNull() != true -> status.text = "框架拒绝保存请求，请检查实验模块是否启用。"
-                    service !== framework -> status.text = "框架服务连接已变化，请重新发起。"
-                    !LabRequest.fresh(SystemClock.uptimeMillis(), issued) -> status.text = "请求准备超过六秒，请重新发起。"
-                    else -> send(nonce, issued)
-                }
-            }
-        }, "Shelf-lab-request").start() } catch (_: Exception) {
-            sending = false
-            status.text = "无法准备请求，未发送。"
-        }
+        getSharedPreferences("last_request", MODE_PRIVATE).edit().putLong("issued", issued).apply()
+        send(UUID.randomUUID().toString(), issued)
     }
 
     internal fun showReply(issued: Long, message: String) {
@@ -193,12 +163,15 @@ class LabActivity : Activity() {
             intent.component = ComponentName(LabRequest.LAUNCHER, LabRequest.ACTIVITY)
             intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             intent.putExtra(LabRequest.EXTRA, nonce)
+            intent.putExtra(LabRequest.ISSUED, issued)
+            intent.putExtra(LabRequest.EDGE, edgeEntry.isChecked)
             intent.putExtra(LabRequest.RESULT, LauncherReply(android.os.Handler(mainLooper), this, issued, this).transport())
         }
         try {
             status.text = if (nonce == null) "已请求普通 Home。" else "请求已发送，等待桌面回执。"
             if (nonce != null) getSharedPreferences("last_request", MODE_PRIVATE).edit().putString("status", status.text.toString()).apply()
-            startActivity(intent)
+            if (nonce == null) startActivity(intent) else startActivity(intent,
+                android.app.ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle())
             if (nonce != null) {
                 val app = applicationContext
                 val ref = WeakReference(this)

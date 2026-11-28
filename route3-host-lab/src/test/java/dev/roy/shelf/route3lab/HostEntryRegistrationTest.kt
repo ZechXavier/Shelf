@@ -54,12 +54,12 @@ class HostEntryRegistrationTest {
         entry.onPackageReady(ready())
         // Application.getProcessName() is an unimplemented Android stub in this JVM. Calling it
         // from the real callback would fail this test before any hook can be installed.
-        assertEquals(setOf("onNewIntent", "onCreate", "onResume", "onPause", "onBackPressed", "dispatchTouchEvent"),
+        assertEquals(setOf("onNewIntent", "onCreate", "onPause", "onBackPressed", "dispatchTouchEvent"),
             framework.hooks.map { it.name }.toSet())
-        assertEquals(6, framework.hooks.size)
+        assertEquals(5, framework.hooks.size)
         assertTrue(framework.messages.any { it.startsWith("Launcher entry installed") })
         entry.onPackageReady(ready())
-        assertEquals(6, framework.hooks.size)
+        assertEquals(5, framework.hooks.size)
     }
 
     @Test fun aPartialRegistrationFailureRollsBackAndCanRegisterOnNextReadyEvent() {
@@ -71,7 +71,7 @@ class HostEntryRegistrationTest {
         assertEquals(2, framework.removed.size)
         framework.failMethod = null
         entry.onPackageReady(ready())
-        assertEquals(8, framework.hooks.size)
+        assertEquals(7, framework.hooks.size)
         assertTrue(framework.messages.any { it.startsWith("Launcher entry installed") })
     }
 

@@ -3,7 +3,7 @@ package dev.roy.shelf.route3lab
 import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
-import android.content.res.Resources
+import dev.roy.applibrary.lsp.route3.catalog.CatalogCategory
 import android.os.Handler
 import android.os.Process
 import android.content.pm.LauncherApps
@@ -62,13 +62,25 @@ internal class HostLabPanel private constructor(
         override fun hide(view: Panel) { if (view.parent === slot) view.retire() }
     }, ::current)
 
-    private fun start(resources: Resources): Boolean {
+    private fun start(): Boolean {
         var mounted = false
         try {
             val ticket = lease.mount {
                 val binding = Route3CatalogPageBinding(activity, Process.myUserHandle(),
                     Route3ContentStrings("搜索应用", "取消", "返回分类", "没有匹配的应用", "正在搜索…", "打开分类"),
-                    Route3CatalogPageBinding.Labels("没有可见应用", "正在读取应用…", "应用目录不可用", resources),
+                    Route3CatalogPageBinding.Labels("没有可见应用", "正在读取应用…", "应用目录不可用") { category ->
+                        when (category) {
+                            CatalogCategory.Social -> "社交"
+                            CatalogCategory.Media -> "影像与影音"
+                            CatalogCategory.Productivity -> "效率工具"
+                            CatalogCategory.Navigation -> "地图与导航"
+                            CatalogCategory.News -> "新闻"
+                            CatalogCategory.Games -> "游戏"
+                            CatalogCategory.Accessibility -> "无障碍"
+                            CatalogCategory.Other -> "其他应用"
+                            CatalogCategory.OtherProfiles -> "其他资料空间"
+                        }
+                    },
                     nativeColors = Route3ColorOsPaletteRead.read(activity),
                     nativeSearch = Route3ColorOsSearchGlyphRead.read(activity),
                     onPress = { tap, _ -> launch(tap) })
@@ -199,13 +211,13 @@ internal class HostLabPanel private constructor(
     }
 
     companion object {
-        fun open(activity: Activity, main: Handler, resources: Resources,
+        fun open(activity: Activity, main: Handler,
                  onClosed: (HostLabPanel) -> Unit, reply: ResultReceiver?): HostLabPanel? {
             return try {
                 val host = Route3StandardHostRead.bindForLab(activity) ?: return null
                 val baseline = host.read() ?: return null
                 val panel = HostLabPanel(activity, host, baseline, main, onClosed, reply)
-                if (panel.start(resources)) panel else null
+                if (panel.start()) panel else null
             } catch (_: Exception) { null } catch (_: LinkageError) { null }
         }
 

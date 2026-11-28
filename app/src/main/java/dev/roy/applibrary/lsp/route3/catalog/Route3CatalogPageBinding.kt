@@ -35,9 +35,15 @@ internal class Route3CatalogPageBinding(
     labIcon: Route3LabIconSource? = null,
     private var onPress: ((Route3AppLaunch.Tap<CatalogAppKey>, Route3AppPress) -> Unit)?,
 ) : Route3PageHost.Page<View>, AutoCloseable {
-    class Labels(val empty: String, val reading: String, val unavailable: String, private val moduleResources: Resources) {
+    class Labels(val empty: String, val reading: String, val unavailable: String, private val categoryLabel: (CatalogCategory) -> String) {
+        constructor(empty: String, reading: String, unavailable: String, moduleResources: Resources) :
+            this(empty, reading, unavailable, { category -> moduleResources.getString(labelId(category)) })
+
+        fun group(category: CatalogCategory) = categoryLabel(category)
+
+        companion object {
         // The page can borrow the Launcher theme, but its string IDs belong to Shelf.
-        fun group(category: CatalogCategory): String = moduleResources.getString(when (category) {
+        private fun labelId(category: CatalogCategory): Int = when (category) {
             CatalogCategory.Social -> R.string.route3_group_social
             CatalogCategory.Media -> R.string.route3_group_media
             CatalogCategory.Productivity -> R.string.route3_group_productivity
@@ -47,7 +53,8 @@ internal class Route3CatalogPageBinding(
             CatalogCategory.Accessibility -> R.string.route3_group_accessibility
             CatalogCategory.Other -> R.string.route3_group_other
             CatalogCategory.OtherProfiles -> R.string.route3_group_other_profiles
-        })
+        }
+        }
     }
 
     private var repository: CatalogRepository? = null
