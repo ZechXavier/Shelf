@@ -26,23 +26,17 @@ internal class Route3PlatformIcons(
     private val densityDpi = context.resources.displayMetrics.densityDpi
     private val sizePx = (48f * context.resources.displayMetrics.density).toInt().coerceIn(1, 192)
     private val ui = Handler(Looper.getMainLooper())
-    private val requests = Route3VisibleIcons(Worker(), ui::post, ::load)
+    private val requests = Route3VisibleIcons(Worker(), ui::post, ::load, Route3OwnedIcon<Drawable>::close)
 
     override fun request(key: Any, result: (Route3OwnedIcon<Drawable>?) -> Unit): Route3IconRequest? {
         checkMain()
         val identity = key as? CatalogAppKey ?: return null
         val current = authority(identity) ?: return null
-        val work = requests.request(identity, current) { icon ->
-            result(icon?.let { drawable ->
-                Route3OwnedIcon(drawable) { value, published ->
-                    if (!published) (value as? BitmapDrawable)?.bitmap?.recycle()
-                }
-            })
-        } ?: return null
+        val work = requests.request(identity, current, result) ?: return null
         return Route3IconRequest { checkMain(); work.cancel() }
     }
 
-    private fun load(key: CatalogAppKey): Drawable? {
+    private fun load(key: CatalogAppKey): Route3OwnedIcon<Drawable>? {
         val service = app.getSystemService(LauncherApps::class.java) ?: return null
         if (key.user !in service.profiles) return null
         val activity = service.getActivityList(key.component.packageName, key.user)
@@ -52,9 +46,17 @@ internal class Route3PlatformIcons(
         if (Thread.currentThread().isInterrupted || key.user !in service.profiles) return null
         // Flatten to a bounded bitmap; never cache a live OEM/theme drawable or retain a model.
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        icon.setBounds(0, 0, sizePx, sizePx)
-        icon.draw(Canvas(bitmap))
-        return BitmapDrawable(app.resources, bitmap)
+        var transferred = false
+        try {
+            icon.setBounds(0, 0, sizePx, sizePx)
+            icon.draw(Canvas(bitmap))
+            if (Thread.currentThread().isInterrupted) return null
+            val result = Route3OwnedIcon<Drawable>(BitmapDrawable(app.resources, bitmap)) { _, published ->
+                if (!published) bitmap.recycle()
+            }
+            transferred = true
+            return result
+        } finally { if (!transferred) bitmap.recycle() }
     }
 
     override fun close() { checkMain(); requests.close() }

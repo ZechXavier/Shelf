@@ -24,6 +24,7 @@ class Route3VisibleIconsTest {
         val callbacks = ArrayDeque<Runnable>()
         val queries = mutableListOf<Key>()
         val results = mutableListOf<String?>()
+        val discarded = mutableListOf<String>()
         var current = true
         var post = true
         var duringLoad: () -> Unit = {}
@@ -31,7 +32,7 @@ class Route3VisibleIconsTest {
             queries += it
             duringLoad()
             it.user
-        }, limit)
+        }, { discarded += it }, limit)
         fun request(key: Key) = icons.request(key, { current }) { results += it }
         fun deliver() { while (callbacks.isNotEmpty()) callbacks.removeFirst().run() }
     }
@@ -53,9 +54,11 @@ class Route3VisibleIconsTest {
         val handle = requireNotNull(f.request(second))
         f.worker.run()
         assertEquals(listOf(second), f.queries)
-        handle.cancel()
+        handle.cancel(); handle.cancel()
+        assertEquals(listOf("work"), f.discarded)
         f.deliver()
         assertTrue(f.results.isEmpty())
+        assertEquals(listOf("work"), f.discarded)
     }
 
     @Test fun generationChangeBeforeQueryOrBeforeUiDeliveryCannotPublishIcon() {
@@ -67,6 +70,7 @@ class Route3VisibleIconsTest {
         f.request(second); f.worker.run(); f.current = false; f.deliver()
         assertEquals(listOf(second), f.queries)
         assertTrue(f.results.isEmpty())
+        assertEquals(listOf("work"), f.discarded)
     }
 
     @Test fun boundedOutstandingRequestsAndRejectedPostsReleaseTheQueue() {
@@ -77,6 +81,7 @@ class Route3VisibleIconsTest {
         f.post = true
         assertNotNull(f.request(second)); f.worker.run(); f.deliver()
         assertEquals(listOf("work"), f.results)
+        assertEquals(listOf("personal"), f.discarded)
     }
 
     @Test fun closeDuringLookupAndAfterPostingCannotRetainUiDelivery() {
@@ -84,11 +89,34 @@ class Route3VisibleIconsTest {
         during.duringLoad = { during.icons.close() }
         during.request(first); during.worker.run(); during.deliver()
         assertTrue(during.worker.closed)
+        assertEquals(listOf("personal"), during.discarded)
         assertTrue(during.results.isEmpty())
         assertNull(during.request(second))
         val after = Fixture()
-        after.request(first); after.worker.run(); after.icons.close(); after.icons.close(); after.deliver()
+        after.request(first); after.worker.run(); after.icons.close(); after.icons.close()
+        assertEquals(listOf("personal"), after.discarded)
+        after.deliver()
         assertTrue(after.worker.closed)
         assertTrue(after.results.isEmpty())
+        assertEquals(listOf("personal"), after.discarded)
+    }
+
+    @Test fun closingDuringFinalAuthorityCheckStillDiscardsAlreadyExtractedValue() {
+        val f = Fixture()
+        var checks = 0
+        assertNotNull(f.icons.request(first, { if (++checks == 3) f.icons.close(); true }) { fail("closed") })
+        f.worker.run(); f.deliver()
+        assertEquals(listOf("personal"), f.discarded)
+    }
+
+    @Test fun deliveryFailureDiscardsButSuccessfulOwnershipTransferDoesNot() {
+        val f = Fixture()
+        val error = IllegalStateException("binding failed")
+        assertNotNull(f.icons.request(first, { true }) { throw error })
+        f.worker.run()
+        assertSame(error, runCatching { f.deliver() }.exceptionOrNull())
+        f.request(second); f.worker.run(); f.deliver(); f.icons.close()
+        assertEquals(listOf("personal"), f.discarded)
+        assertEquals(listOf("work"), f.results)
     }
 }
