@@ -7,13 +7,13 @@ import dev.roy.applibrary.lsp.route3.ui.Route3NativeColors
  * overlay, drawer inflation, wallpaper sample, cached Resources, state, or observer registration. */
 internal object Route3ColorOsPaletteRead {
     private const val PACKAGE = "com.android.launcher"
-    private const val VERSION = 170030012L
+    private val SUPPORTED_VERSIONS = setOf(170030012L, 170050004L)
     private const val SURFACE = "coui_color_surface"
     private const val TEXT = "launcher_all_apps_icon_text_color"
 
     fun read(context: Context): Route3NativeColors? {
         return try {
-            if (context.packageName != PACKAGE || context.packageManager.getPackageInfo(PACKAGE, 0).longVersionCode != VERSION) return null
+            if (context.packageName != PACKAGE || context.packageManager.getPackageInfo(PACKAGE, 0).longVersionCode !in SUPPORTED_VERSIONS) return null
             val resources = context.resources
             val theme = context.theme
             val surface = resources.getIdentifier(SURFACE, "color", PACKAGE)

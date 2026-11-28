@@ -6,7 +6,13 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Handler
 import android.os.Process
-import android.os.SystemClock
+import android.content.pm.LauncherApps
+import android.os.ResultReceiver
+import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
+import dev.roy.applibrary.lsp.route3.Route3AppLaunch
+import dev.roy.applibrary.lsp.route3.Route3Session
+import dev.roy.applibrary.lsp.route3.catalog.CatalogAppKey
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
@@ -21,23 +27,23 @@ import dev.roy.applibrary.lsp.route3.Route3SurfaceLease
 import dev.roy.applibrary.lsp.route3.catalog.Route3CatalogPageBinding
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentStrings
 
-/** Explicit, time-limited demo; no OEM event interception, app launch, model or mode writes. */
+/** Explicit page lifetime. Native Launcher retains navigation and workspace ownership. */
 internal class HostLabPanel private constructor(
     private val activity: Activity,
     private val host: Route3StandardHostRead,
     private val baseline: Route3StandardHostRead.Evidence,
     private val main: Handler,
     private val onClosed: (HostLabPanel) -> Unit,
+    private val reply: ResultReceiver?,
 ) {
     private val slot = baseline.slot
     private var panel: Panel? = null
     private var catalog: Route3CatalogPageBinding? = null
-    private var deadline = 0L
-    private val expiry = Runnable { close() }
+    private var launching = false
     var closed = false
         private set
 
-    private fun current() = !closed && SystemClock.uptimeMillis() < deadline && !activity.isDestroyed &&
+    private fun current() = !closed && !activity.isDestroyed &&
         !activity.isFinishing && slot.hasWindowFocus() && slot.isAttachedToWindow && slot.windowToken === baseline.window &&
         activity.window.peekDecorView() === slot.rootView
 
@@ -57,17 +63,15 @@ internal class HostLabPanel private constructor(
     }, ::current)
 
     private fun start(resources: Resources): Boolean {
-        deadline = SystemClock.uptimeMillis() + LabRequest.VISIBLE_MS
         var mounted = false
         try {
-            if (!main.postAtTime(expiry, deadline)) return false
             val ticket = lease.mount {
                 val binding = Route3CatalogPageBinding(activity, Process.myUserHandle(),
                     Route3ContentStrings("搜索应用", "取消", "返回分类", "没有匹配的应用", "正在搜索…", "打开分类"),
                     Route3CatalogPageBinding.Labels("没有可见应用", "正在读取应用…", "应用目录不可用", resources),
                     nativeColors = Route3ColorOsPaletteRead.read(activity),
                     nativeSearch = Route3ColorOsSearchGlyphRead.read(activity),
-                    onPress = { _, _ -> Toast.makeText(activity, "Demo 暂不启动应用", Toast.LENGTH_SHORT).show() })
+                    onPress = { tap, _ -> launch(tap) })
                 catalog = binding
                 Panel(activity, binding, ::close, main).also { panel = it }
             } ?: return false
@@ -79,16 +83,53 @@ internal class HostLabPanel private constructor(
         } finally { if (!mounted) close() }
     }
 
+    fun owns(owner: Activity) = activity === owner && !closed
+
+    fun handleBack(): Boolean {
+        if (!current()) return false
+        val insets = activity.window.peekDecorView()?.rootWindowInsets ?: return false
+        if (insets.isVisible(WindowInsets.Type.ime())) {
+            activity.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(baseline.window as android.os.IBinder, 0)
+            return true
+        }
+        when (catalog?.handleBack()) {
+            Route3Session.Navigation.CloseSearch, Route3Session.Navigation.CloseFolder -> Unit
+            else -> close()
+        }
+        return true
+    }
+
+    private fun launch(tap: Route3AppLaunch.Tap<CatalogAppKey>) {
+        val authority = tap.takeAuthority() ?: return
+        if (launching || !current()) return
+        val launcher = activity.getSystemService(LauncherApps::class.java) ?: return
+        launching = true
+        try {
+            if (!authority() || !current()) return
+            val key = tap.key
+            launcher.startMainActivity(key.component, key.user, null, null)
+            close()
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(activity, "应用已不可用，请刷新资源库", Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(activity, "系统拒绝打开该应用或用户资料", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            close()
+        } finally { launching = false }
+    }
+
     fun close() {
         if (closed) return
         closed = true
-        main.removeCallbacks(expiry)
         try { panel?.retire() } finally {
             try { lease.dispose() } finally {
                 panel = null
                 val old = catalog
                 catalog = null
-                try { old?.close() } finally { onClosed(this) }
+                try { old?.close() } finally {
+                    reply?.send(3, null)
+                    onClosed(this)
+                }
             }
         }
     }
@@ -100,13 +141,14 @@ internal class HostLabPanel private constructor(
         init {
             orientation = VERTICAL
             isFocusableInTouchMode = true
-            setBackgroundColor(0xff203a56.toInt())
+            val colors = Route3ColorOsPaletteRead.read(context)
+            setBackgroundColor(colors?.surface ?: 0xff202124.toInt())
             val header = LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setPaddingRelative(dp(context, 16), 0, dp(context, 8), 0)
                 addView(TextView(context).apply {
-                    text = "Shelf 桌面 Demo"
-                    setTextColor(0xffffffff.toInt())
+                    text = "应用资源库"
+                    setTextColor(colors?.text ?: 0xffffffff.toInt())
                     textSize = 14f
                 }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
                 addView(Button(context).apply {
@@ -143,19 +185,26 @@ internal class HostLabPanel private constructor(
         }
 
         fun retire() {
+            if (retired) return
             retired = true
             main.removeCallbacks(cancel)
+            val focused = findFocus()
+            if (focused != null) {
+                if (hasWindowFocus()) context.getSystemService(InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(windowToken, 0)
+                focused.clearFocus()
+            }
             visibility = GONE
         }
     }
 
     companion object {
         fun open(activity: Activity, main: Handler, resources: Resources,
-                 onClosed: (HostLabPanel) -> Unit): HostLabPanel? {
+                 onClosed: (HostLabPanel) -> Unit, reply: ResultReceiver?): HostLabPanel? {
             return try {
                 val host = Route3StandardHostRead.bindForLab(activity) ?: return null
                 val baseline = host.read() ?: return null
-                val panel = HostLabPanel(activity, host, baseline, main, onClosed)
+                val panel = HostLabPanel(activity, host, baseline, main, onClosed, reply)
                 if (panel.start(resources)) panel else null
             } catch (_: Exception) { null } catch (_: LinkageError) { null }
         }

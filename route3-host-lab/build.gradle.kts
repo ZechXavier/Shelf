@@ -10,7 +10,10 @@ val labHostSources = tasks.register<Sync>("syncLabHostSources") {
         exclude("catalog/Route3PlatformLaunch.kt")
         filter { line: String -> if (line == "import dev.roy.applibrary.R") "import dev.roy.shelf.route3lab.R" else line }
     }
-    from(rootProject.file("app/src/main/java/dev/roy/applibrary/lsp/ShelfViewGeometry.kt"))
+    from(rootProject.file("app/src/main/java/dev/roy/applibrary/lsp")) {
+        include("ShelfViewGeometry.kt", "LauncherCategoryPageRules.kt", "common/TerminalGesture.kt",
+            "common/WorkspaceEdgeRead.kt", "common/EdgeSafeArea.kt")
+    }
     into(layout.buildDirectory.dir("generated/labHostSources"))
 }
 val labLabels = tasks.register<Sync>("syncLabCatalogLabels") {
@@ -29,8 +32,8 @@ android {
         applicationId = "dev.roy.shelf.route3lab"
         minSdk = 35
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1-host-demo"
+        versionCode = 4
+        versionName = "0.3.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

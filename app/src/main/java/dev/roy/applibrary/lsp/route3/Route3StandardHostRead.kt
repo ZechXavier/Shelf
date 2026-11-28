@@ -6,10 +6,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.FrameLayout
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
-/** Uninstalled, UI-thread reader for the already active primary Launcher 17.3.12 window.
+/** UI-thread reader for the already active primary Launcher window on an audited firmware.
  * Evidence is a bounded identity snapshot, not first-Home/presentation or input-handoff proof.
  * No view bounds, paging, input hooks, lifecycle listeners, refresh or state writes live here. */
 internal class Route3StandardHostRead private constructor(
@@ -25,7 +26,7 @@ internal class Route3StandardHostRead private constructor(
     // Read existing fields, never getInstance()/getLauncherMode(), which may initialize objects.
     private val modeManager = requireNotNull(api.modeSingleton.get(null))
     private val modeIdentity = requireNotNull(api.modeImplementation.get(modeManager))
-    private val modeValue = requireNotNull(api.currentMode.invoke(modeManager))
+    private val modeValue = requireNotNull(api.currentMode(modeManager))
     private val owner = Any()
     private var reading = false
 
@@ -66,25 +67,33 @@ internal class Route3StandardHostRead private constructor(
         workspace.rootView === decor && api.dragLayer.invoke(activity) === slot && api.workspace.invoke(activity) === workspace &&
         api.manager.invoke(activity) === manager && api.dragController.invoke(activity) === dragController &&
         api.modeSingleton.get(null) === modeManager && api.modeImplementation.get(modeManager) === modeIdentity &&
-        api.currentMode.invoke(modeManager) === modeValue
+        api.currentMode(modeManager) === modeValue
 
     private fun eligible(): Boolean {
         val insets = decor.rootWindowInsets ?: return false
         return !insets.isVisible(WindowInsets.Type.ime()) && api.standard.invoke(modeManager) == true &&
             api.drawer.invoke(modeManager) == false && api.simple.invoke(modeManager) == false &&
-            api.changingMode.invoke(modeManager) == false && api.state.invoke(manager) === api.normal &&
+            !api.changingMode(modeManager) && api.state.invoke(manager) === api.normal &&
             api.stable.invoke(manager, api.normal) == true && api.transitioning.invoke(manager) == false &&
-            api.userControlled.invoke(manager) == false && api.loading.invoke(activity) == false &&
+            api.animationIdle(manager) && api.loading.invoke(activity) == false &&
             api.selecting.invoke(activity) == false && api.dragging.invoke(dragController) == false &&
             api.topOpen.invoke(null, activity) == null && api.attachedFolder.invoke(null, activity) == null &&
             api.attachedCategory.invoke(null, activity) == null
     }
 
-    private class Api(loader: ClassLoader, launcher: Class<*>) {
+    private enum class Profile(val version: Long, val modeClass: String, val singleton: String,
+                               val modeImplementation: String, val implementationType: String) {
+        V17312(170030012L, "com.android.launcher.mode.LauncherModeManager", "sInstance", "mAbsLauncherMode", "com.android.launcher.mode.a"),
+        V1754(170050004L, "pp5", "z", "u", "y"),
+    }
+
+    private class Api(loader: ClassLoader, launcher: Class<*>, profile: Profile) {
         private val states = loader.loadClass("com.android.launcher3.LauncherState")
         private val baseState = loader.loadClass("com.android.launcher3.statemanager.BaseState")
         private val managerType = loader.loadClass("com.android.launcher3.statemanager.StateManager")
-        private val modes = loader.loadClass("com.android.launcher.mode.LauncherModeManager")
+        private val modes = loader.loadClass(profile.modeClass)
+        private val modeEnum = loader.loadClass("com.android.launcher.mode.LauncherMode")
+        private val modern = profile == Profile.V1754
         private val floating = loader.loadClass("com.android.launcher3.AbstractFloatingView")
         private val activityContext = loader.loadClass("com.android.launcher3.views.ActivityContext")
         val dragLayer = exact(launcher, "getDragLayer", loader.loadClass("com.android.launcher3.OplusDragLayer"))
@@ -94,25 +103,42 @@ internal class Route3StandardHostRead private constructor(
         val dragging = dragController.returnType.getMethod("isDragging")
         val loading = launcher.getMethod("isWorkspaceLoading")
         val selecting = launcher.getMethod("isAllAppsViewInSelectState")
-        val modeSingleton = modes.getDeclaredField("sInstance").apply {
-            check(type === modes && Modifier.isStatic(modifiers))
-            isAccessible = true
-        }
-        val modeImplementation = modes.getDeclaredField("mAbsLauncherMode").apply {
-            check(type.name == "com.android.launcher.mode.a" && !Modifier.isStatic(modifiers))
-            isAccessible = true
-        }
-        val currentMode = modes.getMethod("getCurLauncherMode")
-        val standard = modes.getMethod("isStandardMode")
-        val drawer = modes.getMethod("isInDrawerMode")
-        val simple = modes.getMethod("isInSimpleMode")
-        val changingMode = modes.getMethod("isChangingMode")
+        val modeSingleton = field(modes, profile.singleton, modes,
+            if (modern) Modifier.PUBLIC or Modifier.STATIC or Modifier.VOLATILE
+            else Modifier.PRIVATE or Modifier.STATIC or Modifier.VOLATILE)
+        val modeImplementation = field(modes, profile.modeImplementation, loader.loadClass(profile.implementationType),
+            if (modern) Modifier.PUBLIC else Modifier.PRIVATE)
+        private val currentModeField = if (modern) field(modes, "t", modeEnum, Modifier.PUBLIC) else null
+        private val currentModeMethod = if (modern) null else exact(modes, "getCurLauncherMode", modeEnum)
+        private val modeChangingField = if (modern) field(modes, "v", Boolean::class.javaPrimitiveType!!, Modifier.PUBLIC) else null
+        private val modeChangingMethod = if (modern) null else exact(modes, "isChangingMode", Boolean::class.javaPrimitiveType!!)
+        val standard = exact(modes, if (modern) "o" else "isStandardMode", Boolean::class.javaPrimitiveType!!)
+        val drawer = exact(modes, if (modern) "l" else "isInDrawerMode", Boolean::class.javaPrimitiveType!!)
+        val simple = exact(modes, if (modern) "m" else "isInSimpleMode", Boolean::class.javaPrimitiveType!!)
+
+        fun currentMode(owner: Any): Any? = if (modern) currentModeField!!.get(owner) else currentModeMethod!!.invoke(owner)
+        fun changingMode(owner: Any): Boolean = if (modern) modeChangingField!!.getBoolean(owner)
+            else modeChangingMethod!!.invoke(owner) != false
+
         val normal = requireNotNull(states.getField("NORMAL").get(null))
         val state = managerType.getMethod("getState")
         val sequence = managerType.getMethod("getSequenceId")
         val stable = managerType.getMethod("isInStableState", baseState)
         val transitioning = managerType.getMethod("isInTransition")
-        val userControlled = managerType.getMethod("isUserControlledAnimationActive")
+        private val userControlled = if (modern) null else managerType.getMethod("isUserControlledAnimationActive")
+        private val animationType = if (modern) loader.loadClass("com.android.launcher3.statemanager.StateManager\$AnimationState") else null
+        private val animation = animationType?.let { field(managerType, "mConfig", it, Modifier.PUBLIC or Modifier.FINAL) }
+        private val playback = animationType?.let {
+            field(it, "playbackController", loader.loadClass("com.android.launcher3.anim.AnimatorPlaybackController"), Modifier.PUBLIC)
+        }
+        private val multiAnimator = animationType?.let { field(it, "multiAnimatorSet", loader.loadClass("on6"), Modifier.PUBLIC) }
+
+        fun animationIdle(owner: Any): Boolean {
+            if (!modern) return userControlled!!.invoke(owner) == false
+            // isInTransition covers currentAnimation but not OEM multi-animator or playback.
+            val config = animation!!.get(owner) ?: return false
+            return playback!!.get(config) == null && multiAnimator!!.get(config) == null
+        }
         val topOpen = floating.getMethod("getTopOpenView", activityContext)
         val attachedFolder = floating.getMethod("getAnyFolder", activityContext)
         val attachedCategory = floating.getMethod("getAnyCategory", activityContext)
@@ -123,15 +149,22 @@ internal class Route3StandardHostRead private constructor(
             if (Looper.myLooper() !== Looper.getMainLooper() || activity.isDestroyed || activity.isFinishing ||
                 activity.packageName != "com.android.launcher") return null
             return try {
-                if (activity.packageManager.getPackageInfo(activity.packageName, 0).longVersionCode != 170030012L) return null
+                val version = activity.packageManager.getPackageInfo(activity.packageName, 0).longVersionCode
+                val profile = Profile.entries.singleOrNull { it.version == version } ?: return null
                 val loader = activity.javaClass.classLoader ?: return null
                 val launcher = loader.loadClass("com.android.launcher.Launcher")
                 if (!launcher.isInstance(activity)) return null
-                Route3StandardHostRead(activity, Api(loader, launcher)).takeIf {
+                Route3StandardHostRead(activity, Api(loader, launcher, profile)).takeIf {
                     it.slot.javaClass.name == "com.android.launcher3.OplusDragLayer" && it.read() != null
                 }
             } catch (_: Exception) { null } catch (_: LinkageError) { null }
         }
+
+        private fun field(owner: Class<*>, name: String, expectedType: Class<*>, expectedModifiers: Int): Field =
+            owner.getDeclaredField(name).apply {
+                check(type === expectedType && modifiers == expectedModifiers)
+                if (Modifier.isPrivate(expectedModifiers)) isAccessible = true
+            }
 
         private fun exact(owner: Class<*>, name: String, returned: Class<*>): Method = owner.methods.single {
             it.name == name && it.parameterCount == 0 && it.returnType === returned && !it.isBridge &&

@@ -8,14 +8,14 @@ import dev.roy.applibrary.lsp.route3.ui.Route3NativeSearchGlyph
 /** Native COUI asset only. Does not inflate a search container, start a search or alter the theme. */
 internal object Route3ColorOsSearchGlyphRead {
     private const val PACKAGE = "com.android.launcher"
-    private const val VERSION = 170030012L
+    private val SUPPORTED_VERSIONS = setOf(170030012L, 170050004L)
     private const val GLYPH = "coui_search_view_icon_normal"
     private const val INK = "couiColorSecondNeutral"
 
     fun read(context: Context): Route3NativeSearchGlyph? {
         if (Looper.myLooper() !== Looper.getMainLooper() || context.packageName != PACKAGE) return null
         return try {
-            if (context.packageManager.getPackageInfo(PACKAGE, 0).longVersionCode != VERSION) return null
+            if (context.packageManager.getPackageInfo(PACKAGE, 0).longVersionCode !in SUPPORTED_VERSIONS) return null
             val resources = context.resources
             val theme = context.theme ?: return null
             fun id(type: String, name: String): Int {

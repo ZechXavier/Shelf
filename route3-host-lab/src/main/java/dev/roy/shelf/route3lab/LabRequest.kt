@@ -3,13 +3,15 @@ package dev.roy.shelf.route3lab
 internal object LabRequest {
     const val LAUNCHER = "com.android.launcher"
     const val ACTIVITY = "com.android.launcher.Launcher"
-    const val VERSION = 170030012L
+    const val VERSION = 170050004L
+    const val RELEASE = "0.3.0"
+    const val RESULT = "dev.roy.shelf.route3lab.RESULT"
     const val EXTRA = "dev.roy.shelf.route3lab.REQUEST"
     const val GROUP = "manual_mount_lab"
     const val NONCE = "nonce"
     const val ISSUED = "issued_uptime"
     const val WINDOW_MS = 6_000L
-    const val VISIBLE_MS = 90_000L
+    const val EDGE = "edge_entry_enabled"
 
     fun fresh(now: Long, issued: Long): Boolean = issued > 0 && now >= issued && now - issued < WINDOW_MS
 }

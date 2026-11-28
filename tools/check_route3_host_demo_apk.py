@@ -86,7 +86,7 @@ def main():
     check_manifest(dump('xmltree', '--file', 'AndroidManifest.xml'), dump('badging'), dump('permissions'))
     with ZipFile(args.apk) as archive:
         check_archive(archive)
-    print('OK: independent manual Demo, Launcher-only Xposed scope, shared catalog/content, no legacy entry or gesture/launch adapter')
+    print('OK: independent Launcher-only module, shared catalog/content, no legacy clone or production experiment coordinator')
 
 
 if __name__ == '__main__':
