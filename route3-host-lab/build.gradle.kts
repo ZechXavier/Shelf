@@ -32,8 +32,8 @@ android {
         applicationId = "dev.roy.shelf.route3lab"
         minSdk = 35
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.3.1"
+        versionCode = 6
+        versionName = "0.3.2"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -51,6 +51,7 @@ tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.c
 
 dependencies {
     compileOnly(libs.libxposed.api)
+    testImplementation(libs.libxposed.api)
     implementation(libs.libxposed.service)
     testImplementation(libs.junit)
 }

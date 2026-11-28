@@ -4,7 +4,7 @@ internal object LabRequest {
     const val LAUNCHER = "com.android.launcher"
     const val ACTIVITY = "com.android.launcher.Launcher"
     const val VERSION = 170050004L
-    const val RELEASE = "0.3.1"
+    const val RELEASE = "0.3.2"
     const val RESULT = "dev.roy.shelf.route3lab.RESULT"
     const val EXTRA = "dev.roy.shelf.route3lab.REQUEST"
     const val GROUP = "manual_mount_lab"

@@ -24,6 +24,7 @@ class LabActivity : Activity() {
     private var sending = false
     private var resumed = false
     private var episode = 0L
+    private val settingWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
     private lateinit var launcherInfo: TextView
     private lateinit var frameworkInfo: TextView
@@ -49,6 +50,11 @@ class LabActivity : Activity() {
         }
     }
 
+    override fun onDestroy() {
+        settingWriter.shutdown()
+        super.onDestroy()
+    }
+
     override fun onPause() {
         resumed = false
         episode++
@@ -68,7 +74,7 @@ class LabActivity : Activity() {
             text = value; minHeight = dp(48); setOnClickListener { action() }; column.addView(this)
         }
         label("Shelf 桌面 Demo · ${LabRequest.RELEASE}", 25f)
-        label("在标准桌面内打开应用资源库，支持分类、搜索、展开文件夹和启动应用。首次从本页打开后，可在桌面最后一页继续向左滑入。", 16f)
+        label("在标准桌面内打开应用资源库，支持分类、搜索、展开文件夹和启动应用。末页滑入开关会独立同步给桌面，启用后可在最后一页继续向左滑入。", 16f)
         label("请先在框架管理器中只启用本实验对系统桌面的作用域，关闭其他桌面模块。保留标准模式。仅匹配 ColorOS Launcher 17.5.4（170050004）。", 15f)
         launcherInfo = label("正在读取 Launcher 信息…", 14f)
         frameworkInfo = label("等待框架服务；服务连接也不证明 Launcher 已加载实验。", 14f)
@@ -82,7 +88,10 @@ class LabActivity : Activity() {
         edgeEntry = CheckBox(this).apply {
             text = "启用桌面末页滑入"
             isChecked = getPreferences(MODE_PRIVATE).getBoolean(LabRequest.EDGE, true)
-            setOnCheckedChangeListener { _, checked -> getPreferences(MODE_PRIVATE).edit().putBoolean(LabRequest.EDGE, checked).apply() }
+            setOnCheckedChangeListener { _, checked ->
+                getPreferences(MODE_PRIVATE).edit().putBoolean(LabRequest.EDGE, checked).apply()
+                syncEdgePreference()
+            }
             column.addView(this)
         }
         button("打开资源库") {
@@ -108,7 +117,24 @@ class LabActivity : Activity() {
     private fun acceptService(value: XposedService?) {
         if (isDestroyed) return
         service = value
-        frameworkInfo.text = if (value == null) "框架未连接，实验不会触发。" else "框架已连接；仍需手测普通 Home 与页面。"
+        frameworkInfo.text = if (value == null) "框架服务断开。" else "设置服务已连接；正在同步末页开关。"
+        if (value != null) syncEdgePreference()
+    }
+
+    private fun syncEdgePreference() {
+        val framework = service ?: return
+        val enabled = edgeEntry.isChecked
+        settingWriter.execute {
+            val saved = runCatching {
+                framework.getRemotePreferences(LabRequest.GROUP).edit().putBoolean(LabRequest.EDGE, enabled).commit()
+            }
+            runOnUiThread {
+                if (isDestroyed || service !== framework || edgeEntry.isChecked != enabled) return@runOnUiThread
+                frameworkInfo.text = if (saved.getOrNull() == true) {
+                    "末页滑入设置已同步 · ${if (enabled) "启用" else "关闭"}"
+                } else "末页设置同步失败 · ${saved.exceptionOrNull()?.javaClass?.simpleName ?: "保存被拒绝"}"
+            }
+        }
     }
 
     private fun armOne() {

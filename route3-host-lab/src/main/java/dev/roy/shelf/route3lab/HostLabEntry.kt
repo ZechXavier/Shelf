@@ -1,7 +1,7 @@
 package dev.roy.shelf.route3lab
 
 import android.app.Activity
-import android.app.Application
+import android.content.SharedPreferences
 import android.content.Intent
 import android.content.res.Resources
 import android.os.Bundle
@@ -30,10 +30,66 @@ class HostLabEntry : XposedModule() {
     private var mount: HostLabPanel? = null
     private var attempt = 0L
     private var lastSeenRequest: String? = null
+    private var preferences: SharedPreferences? = null
+    private var configRevision = 0L
+    private var moduleProcess = "unreported"
+    private var resourceLookup = false
+    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == LabRequest.EDGE || key == null) {
+            Handler(Looper.getMainLooper()).post { refreshConfiguration() }
+        }
+    }
+
+    override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
+        moduleProcess = param.processName
+        log(android.util.Log.INFO, "Shelf", "module loaded ${LabRequest.RELEASE} process=$moduleProcess")
+        if (param.isSystemServer) return
+        try {
+            preferences = getRemotePreferences(LabRequest.GROUP).also {
+                it.registerOnSharedPreferenceChangeListener(preferenceListener)
+            }
+            Handler(Looper.getMainLooper()).post { refreshConfiguration() }
+        } catch (failure: Exception) {
+            log(android.util.Log.ERROR, "Shelf", "configuration unavailable", failure)
+        }
+    }
+
+    private fun refreshConfiguration() {
+        val source = preferences ?: return
+        val revision = ++configRevision
+        Thread({
+            val enabled = runCatching { source.getBoolean(LabRequest.EDGE, false) }.getOrElse {
+                log(android.util.Log.ERROR, "Shelf", "configuration read failed", it)
+                false
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (configRevision == revision) {
+                    edgeEnabled = enabled
+                    if (!enabled) edge.reset()
+                    log(android.util.Log.INFO, "Shelf", "edge configuration enabled=$enabled")
+                }
+            }
+        }, "Shelf-configuration").start()
+    }
+
+    private fun prepareResources(activity: Activity) {
+        if (edgeResources != null || resourceLookup) return
+        resourceLookup = true
+        val app = activity.applicationContext
+        Thread({
+            val resources = runCatching { app.packageManager.getResourcesForApplication(moduleApplicationInfo) }
+                .onFailure { log(android.util.Log.ERROR, "Shelf", "resource lookup failed", it) }.getOrNull()
+            Handler(Looper.getMainLooper()).post {
+                resourceLookup = false
+                if (resources != null) edgeResources = resources
+            }
+        }, "Shelf-resources").start()
+    }
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
-        if (param.packageName != LabRequest.LAUNCHER || Application.getProcessName() != LabRequest.LAUNCHER ||
-            !installed.compareAndSet(false, true)) return
+        if (param.packageName != LabRequest.LAUNCHER) return
+        log(android.util.Log.INFO, "Shelf", "package ready process=$moduleProcess first=${param.isFirstPackage}")
+        if (!installed.compareAndSet(false, true)) return
         val hooks = mutableListOf<XposedInterface.HookHandle>()
         try {
             val owner = param.classLoader.loadClass(LabRequest.ACTIVITY)
@@ -80,6 +136,7 @@ class HostLabEntry : XposedModule() {
                     val result = chain.proceed()
                     try {
                         val activity = chain.thisObject as? Activity
+                        if (activity != null) prepareResources(activity)
                         val intent = activity?.intent
                         if (activity != null && intent?.hasExtra(LabRequest.EXTRA) == true) maybeRequest(activity, intent)
                     } catch (failure: Exception) { log(android.util.Log.ERROR, "Shelf", "request reception failed", failure) }
@@ -99,9 +156,11 @@ class HostLabEntry : XposedModule() {
             log(android.util.Log.INFO, "Shelf", "Launcher entry installed ${LabRequest.RELEASE}")
         } catch (failure: Exception) {
             hooks.forEach { runCatching { it.unhook() } }
+            installed.set(false)
             log(android.util.Log.ERROR, "Shelf", "Launcher entry installation failed", failure)
         } catch (failure: LinkageError) {
             hooks.forEach { runCatching { it.unhook() } }
+            installed.set(false)
             log(android.util.Log.ERROR, "Shelf", "Launcher entry installation failed", failure)
         }
     }
