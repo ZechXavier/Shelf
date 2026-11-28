@@ -2,6 +2,9 @@ package dev.roy.applibrary
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
+import dev.roy.applibrary.lsp.route2.DrawerDemoPreferences
+import dev.roy.applibrary.lsp.route2.Route2DrawerDemoHook
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -31,11 +34,19 @@ class AppLibraryModule : XposedModule() {
     @Volatile
     private var savedSourceDir: String? = null
 
+    @Volatile
+    private var demoPreferences: SharedPreferences? = null
+
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
         // Quarantined release: no host Context, provider handshake, prefs listener or hooks.
         if (BuildConfig.ROUTE2_LIBRARY_BUILD) return
         ModernHookRuntime.attach(this)
         if (param.isSystemServer) return
+        if (BuildConfig.DRAWER_DEMO) {
+            // Separate preference group. A persisted legacy enabled key cannot arm the demo.
+            demoPreferences = runCatching { getRemotePreferences(DrawerDemoPreferences.GROUP) }.getOrNull()
+            return
+        }
         runCatching {
             val prefs = getRemotePreferences(FeatureConfig.GROUP)
             ModernHookRuntime.attachRemotePreferences(FeatureConfig.GROUP, prefs)
@@ -56,6 +67,14 @@ class AppLibraryModule : XposedModule() {
         if (BuildConfig.ROUTE2_LIBRARY_BUILD) return
         if (param.packageName != LAUNCHER_PACKAGE) return
         if (Application.getProcessName() != LAUNCHER_PACKAGE) return
+        if (BuildConfig.DRAWER_DEMO) {
+            val preferences = demoPreferences ?: return
+            if (!installed.compareAndSet(false, true)) return
+            Route2DrawerDemoHook.install(param.classLoader, preferences)?.let { failure ->
+                HookLog.w(TAG, "Drawer experiment entry unavailable", failure)
+            }
+            return
+        }
         savedLoader = param.classLoader
         savedSourceDir = param.applicationInfo.sourceDir
         installContextHeartbeatHook()
@@ -84,6 +103,7 @@ class AppLibraryModule : XposedModule() {
     private fun tryInstall() {
         // Keep this guard even for a future callback added independently of onPackageReady.
         if (BuildConfig.ROUTE2_LIBRARY_BUILD) return
+        if (BuildConfig.DRAWER_DEMO) return
         synchronized(installLock) {
             if (installed.get()) {
                 FeatureConfig.reportStatus(FeatureConfig.STATUS_INSTALLED, "")

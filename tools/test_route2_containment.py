@@ -45,7 +45,9 @@ class Route2ContainmentTest(unittest.TestCase):
 
     def test_artifact_distinct_from_faulty_entry_build(self):
         gradle = (ROOT / 'app/build.gradle.kts').read_text()
-        self.assertRegex(gradle, r'versionCode = when \{ route2LibraryBuild -> (?:18|19|[2-9][0-9]+)\b')
+        self.assertRegex(gradle, r'versionCode = when \{[^\n]*route2LibraryBuild -> (?:18|19|[2-9][0-9]+)\b')
+        self.assertIn('val route2LibraryBuild = !route2ProbeBuild && !legacyBuild && !drawerDemoBuild', gradle)
+        self.assertIn('providers.gradleProperty("shelfDrawerDemo").orNull == "true"', gradle)
         self.assertIn('route2LibraryBuild -> "1.5.0-route2-contained.1"', gradle)
 
 

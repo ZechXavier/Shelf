@@ -32,6 +32,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import dev.roy.applibrary.lsp.FeatureConfig
+import dev.roy.applibrary.lsp.route2.DrawerDemoPreferences
 import dev.roy.applibrary.lsp.HookStatus
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
@@ -471,13 +472,21 @@ class SettingsActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         switchTextCol.addView(TextView(this).apply {
-            text = if (BuildConfig.ROUTE2_LIBRARY_BUILD) "末页分类入口已隔离" else getString(R.string.settings_toggle)
+            text = when {
+                BuildConfig.ROUTE2_LIBRARY_BUILD -> "末页分类入口已隔离"
+                BuildConfig.DRAWER_DEMO -> "开启一轮原生抽屉演示"
+                else -> getString(R.string.settings_toggle)
+            }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTextColor(p.textPrimary)
             setTypeface(typeface, Typeface.BOLD)
         })
         switchTextCol.addView(TextView(this).apply {
-            text = if (BuildConfig.ROUTE2_LIBRARY_BUILD) "这是无桌面 Hook 的隔离包，不提供末页入口；原有设置不会启用实验功能。" else getString(R.string.settings_intro)
+            text = when {
+                BuildConfig.ROUTE2_LIBRARY_BUILD -> "这是无桌面 Hook 的隔离包，不提供末页入口；原有设置不会启用实验功能。"
+                BuildConfig.DRAWER_DEMO -> "仅供你已自行选择的抽屉模式测试。先确认白条能正常回桌面，再加载作用域并关闭、开启此开关。只尝试 OEM 默认抽屉；分类、跟手、文件夹和返场尚未实现。历史版本曾导致无法回桌面，本版尚待真机验证。"
+                else -> getString(R.string.settings_intro)
+            }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(p.textSecondary)
             layoutParams = LinearLayout.LayoutParams(
@@ -487,7 +496,7 @@ class SettingsActivity : Activity() {
         })
         toggle = Switch(this).apply {
             isEnabled = !BuildConfig.ROUTE2_LIBRARY_BUILD
-            isChecked = isEnabled && prefs.getBoolean(FeatureConfig.KEY, false)
+            isChecked = isEnabled && prefs.getBoolean(featurePreferenceKey(), false)
             tintSwitch(this, p)
             setOnCheckedChangeListener { _, checked ->
                 if (!syncingToggle) saveFeatureState(checked)
@@ -524,13 +533,13 @@ class SettingsActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         thresholdTitleCol.addView(TextView(this).apply {
-            text = "子文件夹回退时间阈值"
+            text = if (BuildConfig.DRAWER_DEMO) "子文件夹功能未接入此演示" else "子文件夹回退时间阈值"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
             setTextColor(p.textPrimary)
             setTypeface(typeface, Typeface.BOLD)
         })
         thresholdTitleCol.addView(TextView(this).apply {
-            text = "阈值内退出应用回退至展开的子文件夹；超过阈值自动收起子文件夹并回退至外层分类卡片"
+            text = if (BuildConfig.DRAWER_DEMO) "此演示不改变分类、文件夹、应用返场、Home 或概览。" else "阈值内退出应用回退至展开的子文件夹；超过阈值自动收起子文件夹并回退至外层分类卡片"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTextColor(p.textSecondary)
             layoutParams = LinearLayout.LayoutParams(
@@ -552,7 +561,7 @@ class SettingsActivity : Activity() {
         featureCard.addView(thresholdHeader)
 
         thresholdSeekBar = SeekBar(this).apply {
-            isEnabled = !BuildConfig.ROUTE2_LIBRARY_BUILD
+            isEnabled = !BuildConfig.ROUTE2_LIBRARY_BUILD && !BuildConfig.DRAWER_DEMO
             max = 15
             progress = currentSec
             thumbTintList = ColorStateList.valueOf(p.accent)
@@ -734,7 +743,7 @@ class SettingsActivity : Activity() {
 
         // 8. Footer Note
         val footerText = TextView(this).apply {
-            text = "作用域仅限 com.android.launcher（系统桌面）\n支持 ColorOS 17 标准模式与抽屉模式"
+            text = if (BuildConfig.DRAWER_DEMO) "作用域仅限 com.android.launcher\n演示只允许已由用户选择的抽屉模式；先确认普通白条 Home 可用。" else "作用域仅限 com.android.launcher（系统桌面）\n支持 ColorOS 17 标准模式与抽屉模式"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(p.textSecondary)
             gravity = Gravity.CENTER_HORIZONTAL
@@ -833,16 +842,21 @@ class SettingsActivity : Activity() {
         }
     }
 
+    private fun featurePreferenceKey() = if (BuildConfig.DRAWER_DEMO) DrawerDemoPreferences.ENABLED else FeatureConfig.KEY
+
     private fun saveFeatureState(checked: Boolean) {
         val revision = prefs.getLong(FeatureConfig.REVISION_KEY, 0L) + 1
-        prefs.edit()
-            .putBoolean(FeatureConfig.KEY, checked)
-            .putBoolean(FeatureConfig.READY_KEY, true)
-            .putLong(FeatureConfig.REVISION_KEY, revision)
-            .commit()
+        val editor = prefs.edit().putBoolean(featurePreferenceKey(), checked)
+        if (BuildConfig.DRAWER_DEMO) {
+            // Every explicit enable emits a new invitation. Replaying preferences never increments it.
+            if (checked) editor.putLong(DrawerDemoPreferences.ARM, prefs.getLong(DrawerDemoPreferences.ARM, 0L) + 1L)
+        } else editor.putBoolean(FeatureConfig.READY_KEY, true).putLong(FeatureConfig.REVISION_KEY, revision)
+        editor.commit()
         if (!pushToFramework()) {
             syncFailed = true
         }
+        if (BuildConfig.DRAWER_DEMO && !checked) Toast.makeText(this,
+            "已请求关闭本轮。仍在运行的旧版注入不会因更新卸载；必要时到框架重新加载作用域。", Toast.LENGTH_LONG).show()
         refreshStatus()
     }
 
@@ -872,8 +886,13 @@ class SettingsActivity : Activity() {
             return false
         }
         val pushed = runCatching {
-            val remote = service.getRemotePreferences(FeatureConfig.GROUP)
+            val remote = service.getRemotePreferences(if (BuildConfig.DRAWER_DEMO) DrawerDemoPreferences.GROUP else FeatureConfig.GROUP)
             val editor = remote.edit()
+            if (BuildConfig.DRAWER_DEMO) {
+                editor.putBoolean(DrawerDemoPreferences.ENABLED, prefs.getBoolean(DrawerDemoPreferences.ENABLED, false))
+                    .putLong(DrawerDemoPreferences.ARM, prefs.getLong(DrawerDemoPreferences.ARM, 0L))
+                return@runCatching editor.commit()
+            }
             FeatureConfig.pushEntries(
                 checked = prefs.getBoolean(FeatureConfig.KEY, false),
                 revision = prefs.getLong(FeatureConfig.REVISION_KEY, 0L),
@@ -896,7 +915,7 @@ class SettingsActivity : Activity() {
 
     private fun remotePrefsOrNull(): SharedPreferences? {
         val service = xposedService ?: return null
-        return runCatching { service.getRemotePreferences(FeatureConfig.GROUP) }.getOrNull()
+        return runCatching { service.getRemotePreferences(if (BuildConfig.DRAWER_DEMO) DrawerDemoPreferences.GROUP else FeatureConfig.GROUP) }.getOrNull()
     }
 
     private fun refreshStatus() {
@@ -911,6 +930,28 @@ class SettingsActivity : Activity() {
             heroRootFrameworkView.text = "本包不注册任何桌面 Hook"
             heroDesktopStatusView.text = "不监测桌面心跳；此页面不能确认旧进程是否已退出或 Home 是否恢复。"
             saveHintView.text = "已保存的偏好保持不变，不向框架同步。"
+            return
+        }
+        if (BuildConfig.DRAWER_DEMO) {
+            val remote = remotePrefsOrNull()
+            val requested = prefs.getBoolean(DrawerDemoPreferences.ENABLED, false)
+            syncingToggle = true
+            try { if (::toggle.isInitialized) toggle.isChecked = requested } finally { syncingToggle = false }
+            val snapshot = ShelfStatusProvider.querySnapshotBundle()
+            heroCardContainer.background = roundedRect(p.heroPendingBg, dpF(22))
+            heroWatermarkView.updateStrokeColor(withAlpha(p.warning, 110))
+            heroStatusView.text = "抽屉模式单轮演示 · 尚未验收"
+            heroVersionView.text = "版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+            heroRootFrameworkView.text = "仅请求 OEM 默认抽屉；标准模式不自动切换"
+            val detail = snapshot.getString(ShelfStatusProvider.EXTRA_DETAIL, "").orEmpty()
+            heroDesktopStatusView.text = if (snapshot.getBoolean(ShelfStatusProvider.EXTRA_ALIVE) &&
+                snapshot.getString(ShelfStatusProvider.EXTRA_STATUS) == "drawer_demo") detail else
+                "尚无本演示的有效诊断上报；安装替换不等于旧进程已重载。"
+            saveHintView.text = when {
+                !requested -> "本轮关闭；旧版已注入作用域仍须在框架中重新加载。"
+                syncFailed || remote == null -> "邀请尚未确认同步，请检查框架连接；不据此报告激活。"
+                else -> "已发送单轮邀请。若作用域刚重新加载，先关闭再开启；界面不证明首次 Home 或画面呈现。"
+            }
             return
         }
         val remote = remotePrefsOrNull()
@@ -1059,8 +1100,8 @@ class SettingsActivity : Activity() {
             appendLine("包名：${BuildConfig.APPLICATION_ID}")
             appendLine("作用域：${AppLibraryModule.LAUNCHER_PACKAGE}")
             appendLine()
-            appendLine("1. 桌面最后一页继续左滑即可进入仿 iOS 资源库，同时支持标准模式与抽屉模式。")
-            appendLine("2. 支持子文件夹动态回退时间阈值：阈值内退出应用回退至展开的子文件夹；超时自动收起子文件夹并回退至外层分类卡片。")
+            appendLine(if (BuildConfig.DRAWER_DEMO) "1. 此包仅在用户已经选择的抽屉模式下，做一轮末页手势之后的 OEM 默认抽屉请求。" else "1. 桌面最后一页继续左滑即可进入仿 iOS 资源库，同时支持标准模式与抽屉模式。")
+            appendLine(if (BuildConfig.DRAWER_DEMO) "2. 首次 Home、实际呈现和稳定性尚待验证；分类、文件夹与返场未接入。历史功能原型曾导致无法回桌面，关闭后旧作用域仍须由框架重新加载。" else "2. 支持子文件夹动态回退时间阈值：阈值内退出应用回退至展开的子文件夹；超时自动收起子文件夹并回退至外层分类卡片。")
             appendLine("3. 许可证与来源：独立衍生自 MiToverG422/ONEXTBox (GPL-3.0, commit 0e7eaaa)。")
         }
         AlertDialog.Builder(this)
