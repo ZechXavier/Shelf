@@ -138,6 +138,18 @@ internal class Route3ContentPage(
     private var queryDispatch: Runnable? = null
     private val pendingIcons = mutableSetOf<IconBinding>()
     private val displayedIcons = mutableSetOf<IconBinding>()
+    private val auditDiagnosticIcons = Runnable { checkDiagnosticIcons(force = false) }
+
+    private fun checkDiagnosticIcons(force: Boolean) {
+        ui.removeCallbacks(auditDiagnosticIcons)
+        displayedIcons.toList().forEach { it.checkDiagnostic(force) }
+        if (!force) scheduleDiagnosticAudit()
+    }
+
+    private fun scheduleDiagnosticAudit() {
+        if (displayedIcons.none { it.hasDiagnostic() } || ui.hasCallbacks(auditDiagnosticIcons)) return
+        if (!ui.postDelayed(auditDiagnosticIcons, 100L)) checkDiagnosticIcons(force = true)
+    }
     private var safeLeft = 0
     private var safeTop = 0
     private var safeRight = 0
@@ -239,6 +251,11 @@ internal class Route3ContentPage(
             ui.removeCallbacks(updateOverview)
             render()
         }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        if (!hasWindowFocus) checkDiagnosticIcons(force = true)
+        super.onWindowFocusChanged(hasWindowFocus)
     }
 
     override fun onDetachedFromWindow() {
@@ -361,6 +378,7 @@ internal class Route3ContentPage(
     }
 
     private fun cancelWork() {
+        ui.removeCallbacks(auditDiagnosticIcons)
         ui.removeCallbacks(updateOverview)
         generation++
         cancelQuery()
@@ -397,8 +415,10 @@ internal class Route3ContentPage(
                         if (serial == version && !disposed && attached && generation == episode && value?.value?.callback == null) {
                             try {
                                 slot.deliver(value) // Keep the actual independent OEM drawable class.
-                                if (value != null && serial == version && attached && !disposed && generation == episode) displayedIcons.add(this)
-                                else if (value != null) slot.clear()
+                                if (value != null && serial == version && attached && !disposed && generation == episode) {
+                                    displayedIcons.add(this)
+                                    scheduleDiagnosticAudit()
+                                } else if (value != null) slot.clear()
                             } catch (_: Exception) {
                                 displayedIcons.remove(this)
                             } catch (_: LinkageError) {
@@ -418,6 +438,13 @@ internal class Route3ContentPage(
             if (serial == version && pendingIcons.contains(this)) request = handle else {
                 try { handle?.cancel() } catch (_: Exception) { }
             }
+        }
+
+        fun hasDiagnostic() = slot.hasDiagnostic()
+
+        fun checkDiagnostic(force: Boolean) {
+            try { slot.revokeDiagnostic(force) } catch (_: Exception) { } catch (_: LinkageError) { }
+            if (!slot.hasValue()) displayedIcons.remove(this)
         }
 
         fun cancel() {

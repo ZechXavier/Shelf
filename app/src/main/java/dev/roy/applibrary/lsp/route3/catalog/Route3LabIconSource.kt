@@ -2,6 +2,8 @@ package dev.roy.applibrary.lsp.route3.catalog
 
 import android.graphics.drawable.Drawable
 import android.os.Looper
+import android.os.SystemClock
+import dev.roy.applibrary.lsp.route3.ui.Route3DiagnosticIconValidity
 import dev.roy.applibrary.lsp.route3.Route3WorkspaceIconCoreRead.StaticLayers
 import dev.roy.applibrary.lsp.route3.catalog.Route3NativeIconSample.Scope
 import dev.roy.applibrary.lsp.route3.ui.Route3IconProvider
@@ -31,7 +33,8 @@ internal class Route3LabIconSource(
         val sample = delivery.take(app, ::current, acquire) {
             it.sourceApp == app && it.sourceWindow === window && it.sourceScope == expected && it.material.callback == null
         } ?: return null
-        val owned = sample.takeForRow() ?: run { sample.discard(); return null }
+        val validity = Route3DiagnosticIconValidity(SystemClock::uptimeMillis, ::current)
+        val owned = sample.takeForRow(validity::isCurrent) ?: run { sample.discard(); return null }
         try { result(owned) } catch (failure: Throwable) {
             owned.close()
             throw failure

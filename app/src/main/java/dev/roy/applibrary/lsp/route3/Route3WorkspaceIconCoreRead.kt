@@ -46,10 +46,10 @@ internal class Route3WorkspaceIconCoreRead private constructor(
          * a bitmap the render thread may still have in an already-recorded display list. */
         internal fun takeForDisplay(): Drawable? = drawable.also { drawable = null; bitmap = null }
 
-        internal fun takeForRow(): Route3OwnedIcon<Drawable>? {
+        internal fun takeForRow(current: () -> Boolean): Route3OwnedIcon<Drawable>? {
             val icon = drawable ?: return null
             val pixels = bitmap ?: return null
-            val owned = Route3OwnedIcon(icon) { _, published ->
+            val owned = Route3OwnedIcon(icon, diagnostic = current) { _, published ->
                 if (!published) pixels.recycle()
             }
             drawable = null
