@@ -2,6 +2,7 @@ package dev.roy.shelf.route3lab
 
 import android.os.Bundle
 import android.os.Handler
+import android.os.Parcel
 import android.os.ResultReceiver
 import android.content.Context
 import java.lang.ref.WeakReference
@@ -15,6 +16,15 @@ internal class LauncherReply(
 ) : ResultReceiver(handler) {
     private val app = context.applicationContext
     private val activity = WeakReference(activity)
+
+    fun transport(): ResultReceiver {
+        val parcel = Parcel.obtain()
+        return try {
+            writeToParcel(parcel, 0)
+            parcel.setDataPosition(0)
+            ResultReceiver.CREATOR.createFromParcel(parcel)
+        } finally { parcel.recycle() }
+    }
 
     override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
         val prefs = app.getSharedPreferences("last_request", Context.MODE_PRIVATE)

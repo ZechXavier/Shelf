@@ -58,7 +58,8 @@ def main(apk):
         methods = [entry for entry in METHODS if entry[0] != MODE and entry[1] != 'isUserControlledAnimationActive']
         methods += [('Lpp5;', name, '()Z', False) for name in ('o', 'l', 'm')]
         methods += [(LAUNCHER, name, desc, False) for name, desc in (
-            ('onNewIntent', '(Landroid/content/Intent;)V'), ('onPause', '()V'),
+            ('onNewIntent', '(Landroid/content/Intent;)V'), ('onCreate', '(Landroid/os/Bundle;)V'),
+            ('onResume', '()V'), ('onPause', '()V'),
             ('onBackPressed', '()V'), ('dispatchTouchEvent', '(Landroid/view/MotionEvent;)Z'))]
     with ZipFile(apk) as z:
         classes = dict(x for n in z.namelist() if n.endswith('.dex') for x in declarations(z.read(n), typed_fields=True))

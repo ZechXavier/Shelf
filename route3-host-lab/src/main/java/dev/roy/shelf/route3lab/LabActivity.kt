@@ -167,7 +167,7 @@ class LabActivity : Activity() {
             intent.component = ComponentName(LabRequest.LAUNCHER, LabRequest.ACTIVITY)
             intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             intent.putExtra(LabRequest.EXTRA, nonce)
-            intent.putExtra(LabRequest.RESULT, LauncherReply(android.os.Handler(mainLooper), this, issued, this))
+            intent.putExtra(LabRequest.RESULT, LauncherReply(android.os.Handler(mainLooper), this, issued, this).transport())
         }
         try {
             status.text = if (nonce == null) "已请求普通 Home。" else "请求已发送，等待桌面回执。"

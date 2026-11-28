@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.content.res.Resources
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ResultReceiver
@@ -28,6 +29,7 @@ class HostLabEntry : XposedModule() {
     private var edgeResources: Resources? = null
     private var mount: HostLabPanel? = null
     private var attempt = 0L
+    private var lastSeenRequest: String? = null
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
         if (param.packageName != LabRequest.LAUNCHER || Application.getProcessName() != LabRequest.LAUNCHER ||
@@ -36,10 +38,12 @@ class HostLabEntry : XposedModule() {
         try {
             val owner = param.classLoader.loadClass(LabRequest.ACTIVITY)
             val entry = owner.getDeclaredMethod("onNewIntent", Intent::class.java)
+            val create = owner.getDeclaredMethod("onCreate", Bundle::class.java)
+            val resume = owner.getDeclaredMethod("onResume")
             val pause = owner.getDeclaredMethod("onPause")
             val back = owner.getDeclaredMethod("onBackPressed")
             val touch = owner.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)
-            check(listOf(entry, pause, back).all { it.returnType == Void.TYPE })
+            check(listOf(entry, create, resume, pause, back).all { it.returnType == Void.TYPE })
             hooks += hook(pause).intercept(XposedInterface.Hooker { chain ->
                 val activity = chain.thisObject as? Activity
                 if (Looper.myLooper() === Looper.getMainLooper()) {
@@ -71,6 +75,18 @@ class HostLabEntry : XposedModule() {
                     }
                 }
             })
+            for (lifetime in listOf(create, resume)) {
+                hooks += hook(lifetime).intercept(XposedInterface.Hooker { chain ->
+                    val result = chain.proceed()
+                    try {
+                        val activity = chain.thisObject as? Activity
+                        val intent = activity?.intent
+                        if (activity != null && intent?.hasExtra(LabRequest.EXTRA) == true) maybeRequest(activity, intent)
+                    } catch (failure: Exception) { log(android.util.Log.ERROR, "Shelf", "request reception failed", failure) }
+                    catch (failure: LinkageError) { log(android.util.Log.ERROR, "Shelf", "request reception failed", failure) }
+                    result
+                })
+            }
             hooks += hook(entry).intercept(XposedInterface.Hooker { chain ->
                 val result = chain.proceed()
                 try {
@@ -80,8 +96,14 @@ class HostLabEntry : XposedModule() {
                 } catch (_: Exception) { } catch (_: LinkageError) { }
                 result
             })
-        } catch (_: Exception) { hooks.forEach { runCatching { it.unhook() } } }
-        catch (_: LinkageError) { hooks.forEach { runCatching { it.unhook() } } }
+            log(android.util.Log.INFO, "Shelf", "Launcher entry installed ${LabRequest.RELEASE}")
+        } catch (failure: Exception) {
+            hooks.forEach { runCatching { it.unhook() } }
+            log(android.util.Log.ERROR, "Shelf", "Launcher entry installation failed", failure)
+        } catch (failure: LinkageError) {
+            hooks.forEach { runCatching { it.unhook() } }
+            log(android.util.Log.ERROR, "Shelf", "Launcher entry installation failed", failure)
+        }
     }
 
     private fun closePage() {
@@ -94,10 +116,13 @@ class HostLabEntry : XposedModule() {
         if (Looper.myLooper() !== Looper.getMainLooper() || intent.action != Intent.ACTION_MAIN ||
             !intent.hasCategory(Intent.CATEGORY_HOME) || (intent.component != null &&
                 (intent.component?.className != LabRequest.ACTIVITY || intent.component?.packageName != LabRequest.LAUNCHER))) return
+        val nonce = intent.getStringExtra(LabRequest.EXTRA)?.takeIf { it.length == 36 }
+        if (nonce != null && nonce == lastSeenRequest) return
         val generation = ++attempt
         edge.reset()
         closePage()
-        val nonce = intent.getStringExtra(LabRequest.EXTRA)?.takeIf { it.length == 36 } ?: return
+        if (nonce == null) return
+        lastSeenRequest = nonce
         val reply = intent.getParcelableExtra(LabRequest.RESULT, ResultReceiver::class.java)
         reply?.send(1, null)
         if (!verifying.compareAndSet(false, true)) { reply?.send(5, null); return }
@@ -147,7 +172,7 @@ class HostLabEntry : XposedModule() {
                 if (mount?.closed == false) return
                 if (!live.hasWindowFocus() || Route3StandardHostRead.bindForLab(live) == null) {
                     if (--remaining > 0 && main.postDelayed(this, 100L)) return
-                    reply?.send(6, null)
+                    reply?.send(if (live.hasWindowFocus()) 7 else 6, null)
                     return
                 }
                 try {

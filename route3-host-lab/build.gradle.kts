@@ -32,8 +32,8 @@ android {
         applicationId = "dev.roy.shelf.route3lab"
         minSdk = 35
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.3.1"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
