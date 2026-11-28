@@ -11,6 +11,7 @@
 local.properties
 app/build
 route3-preview/build
+route3-host-lab/build
 
 # Sandbox-only offline build leftovers (not part of the project)
 local-repo/
