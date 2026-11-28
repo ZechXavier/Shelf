@@ -32,6 +32,7 @@ internal class Route3CatalogPageBinding(
     insetPolicy: Route3InsetPolicy = Route3InsetPolicy.ParentManaged,
     nativeColors: Route3NativeColors? = null,
     nativeSearch: Route3NativeSearchGlyph? = null,
+    labIcon: Route3LabIconSource? = null,
     private var onPress: ((Route3AppLaunch.Tap<CatalogAppKey>, Route3AppPress) -> Unit)?,
 ) : Route3PageHost.Page<View>, AutoCloseable {
     class Labels(val empty: String, val reading: String, val unavailable: String, private val moduleResources: Resources) {
@@ -54,9 +55,11 @@ internal class Route3CatalogPageBinding(
     private val runtime = Route3CatalogRuntime(context)
     private var activationScheduled = false
     private var closed = false
+    private var committedPage: (() -> Boolean)? = null
     private class IconScope(val snapshot: CatalogSnapshot, val keys: Set<CatalogAppKey>)
     private var iconScope: IconScope? = null
-    private val platformIcons = if (icons == null) Route3PlatformIcons(context) { key ->
+    private val diagnosticIcons = labIcon?.provider(::mayShowLabIcon)
+    private val platformIcons = if (icons == null && diagnosticIcons == null) Route3PlatformIcons(context) { key ->
         val scope = iconScope
         val source = repository
         if (closed || scope == null || source == null || key !in scope.keys) null
@@ -80,12 +83,24 @@ internal class Route3CatalogPageBinding(
             // The receiver may handle only this click, not save it as a deferred launch request.
             try { onPress?.invoke(tap, press) } finally { tap.takeAuthority() }
         }
-    }, icons ?: platformIcons, insetPolicy, nativeColors, nativeSearch)
+    }, diagnosticIcons ?: icons ?: platformIcons, insetPolicy, nativeColors, nativeSearch)
+
+    private fun mayShowLabIcon(key: CatalogAppKey, generation: Long, window: Any): Boolean {
+        val source = repository ?: return false
+        val scope = iconScope ?: return false
+        // The page binds adapter rows during submit; iconScope is installed just before submit.
+        // Recheck after asking the session, since native callbacks can retire this page.
+        return !closed && page.isAttachedToWindow && page.hasWindowFocus() && page.windowToken === window &&
+            scope.snapshot.generation == generation && key in scope.keys && source.isCurrent(scope.snapshot) &&
+            committedPage?.invoke() == true && !closed && repository === source && iconScope === scope &&
+            page.isAttachedToWindow && page.hasWindowFocus() && page.windowToken === window && source.isCurrent(scope.snapshot)
+    }
 
     override fun onCommitted(isCurrent: () -> Boolean) {
         checkMain()
         if (closed || activationScheduled || !isCurrent()) return
         activationScheduled = true
+        committedPage = isCurrent
         page.submit(Route3ContentData.Refreshing(labels.reading))
         if (closed || !isCurrent()) return
         if (!runtime.post { connect(isCurrent) } && !closed && isCurrent()) {
@@ -158,6 +173,7 @@ internal class Route3CatalogPageBinding(
         checkMain()
         if (closed) return
         closed = true
+        committedPage = null
         val old = repository
         repository = null
         accepted = null

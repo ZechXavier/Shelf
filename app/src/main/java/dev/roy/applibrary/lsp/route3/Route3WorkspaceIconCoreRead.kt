@@ -11,6 +11,7 @@ import android.view.View
 import dev.roy.applibrary.lsp.screenVisibleRect
 import dev.roy.applibrary.lsp.route3.catalog.CatalogAppKey
 import dev.roy.applibrary.lsp.route3.catalog.Route3NativeIconSample
+import dev.roy.applibrary.lsp.route3.ui.Route3OwnedIcon
 import java.lang.reflect.Modifier
 
 /** Unregistered, local comparison probe only. A caller must observe an original workspace bind
@@ -35,6 +36,7 @@ internal class Route3WorkspaceIconCoreRead private constructor(
     /** A brand-new OEM Drawable, plus a separately cloned static badge. One-use diagnostic only. */
     class StaticLayers internal constructor(private var drawable: Drawable?, private var bitmap: Bitmap?,
                                             val sourceScope: Route3NativeIconSample.Scope,
+                                            val sourceApp: CatalogAppKey,
                                             val sourceWindow: Any,
                                             val sourceFootprint: Route3StaticIconGeometry.Bounds,
                                             val sourceSize: Route3StaticIconGeometry.Bounds) :
@@ -43,6 +45,17 @@ internal class Route3WorkspaceIconCoreRead private constructor(
         /** Transfers the unpublished result. After rendering, allow normal GC instead of recycling
          * a bitmap the render thread may still have in an already-recorded display list. */
         internal fun takeForDisplay(): Drawable? = drawable.also { drawable = null; bitmap = null }
+
+        internal fun takeForRow(): Route3OwnedIcon<Drawable>? {
+            val icon = drawable ?: return null
+            val pixels = bitmap ?: return null
+            val owned = Route3OwnedIcon(icon) { _, published ->
+                if (!published) pixels.recycle()
+            }
+            drawable = null
+            bitmap = null
+            return owned
+        }
         override fun discard() {
             drawable = null
             val owned = bitmap
@@ -83,7 +96,7 @@ internal class Route3WorkspaceIconCoreRead private constructor(
                     !geometry.agreesWith(candidateGeometry)) return@acquire null
                 val after = source(icon, originalItem, allowBadge = true) ?: return@acquire null
                 if (!before.matches(after) || icon.screenVisibleRect() != sourceRect) return@acquire null
-                val result = StaticLayers(out, bits, scope, baseline.window, bounds(sourceRect), geometry.base)
+                val result = StaticLayers(out, bits, scope, expected, baseline.window, bounds(sourceRect), geometry.base)
                 keep = true
                 result
             } finally { if (!keep) bits.recycle() }

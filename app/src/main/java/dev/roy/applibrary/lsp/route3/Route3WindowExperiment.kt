@@ -8,6 +8,7 @@ import android.view.View
 import android.view.WindowInsets
 import dev.roy.applibrary.lsp.route3.catalog.CatalogAppKey
 import dev.roy.applibrary.lsp.route3.catalog.Route3CatalogPageBinding
+import dev.roy.applibrary.lsp.route3.catalog.Route3LabIconSource
 import dev.roy.applibrary.lsp.route3.ui.Route3ContentStrings
 import dev.roy.applibrary.lsp.route3.ui.Route3NativeColors
 
@@ -102,11 +103,12 @@ internal class Route3WindowExperiment private constructor(
             strings: Route3ContentStrings,
             labels: Route3CatalogPageBinding.Labels,
             verifiedLaunchPort: Route3AppLaunch.Port<CatalogAppKey>? = null,
+            labIcon: Route3LabIconSource? = null,
         ): Route3WindowExperiment? {
             var experiment: Route3WindowExperiment? = null
             experiment = armForLab(activity, permit, verifiedLaunchPort) { token, colors ->
                 Route3CatalogPageBinding(activity, Process.myUserHandle(), strings, labels,
-                    nativeColors = colors, nativeSearch = Route3ColorOsSearchGlyphRead.read(activity),
+                    nativeColors = colors, nativeSearch = Route3ColorOsSearchGlyphRead.read(activity), labIcon = labIcon,
                     onPress = if (verifiedLaunchPort == null) null else { tap, _ ->
                         experiment?.requestLaunch(token, tap)
                     })
