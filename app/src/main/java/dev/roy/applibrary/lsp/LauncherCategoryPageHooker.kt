@@ -701,7 +701,10 @@ internal object LauncherCategoryPageHooker {
             // ROOT-CAUSE FIX 2: `getFirstMatchForAppClose` must synchronously lock the panel
             // surface visible, keep workspace offscreen, close the folder if threshold expired,
             // and return a guaranteed-attached, visible View on `apps`!
-            val appCloseTarget = api.launcher.declaredMethods.single { it.name == "getFirstMatchForAppClose" }
+            val appCloseTarget = ModernReflect.findClass("com.android.launcher.Launcher", loader)
+                .getDeclaredMethod("getFirstMatchForAppClose", Int::class.javaPrimitiveType,
+                    android.os.UserHandle::class.java, String::class.java)
+            check(!Modifier.isAbstract(appCloseTarget.modifiers)) { "App-close target must have an implementation" }
             if (!ModernHookRuntime.requireModule().deoptimize(appCloseTarget)) HookLog.w(TAG, "Category app close caller deoptimization unavailable")
             install(appCloseTarget) { chain ->
                 val session = sessions[chain.thisObject]
@@ -763,8 +766,8 @@ internal object LauncherCategoryPageHooker {
             install(searchBase.declaredMethods.single { it.name == "onSearchResult" }) { chain ->
                 if (!isActivePanelView(chain.thisObject)) return@install chain.proceed()
                 val result = api.panelModeScope.withDrawer { chain.proceed() }
-                val matched = (chain.getArg(0) as? List<*>)?.size ?: 0
-                HookLog.d(TAG, "Category search results: matches=$matched")
+                val matched = (chain.args.getOrNull(1) as? List<*>)?.size
+                HookLog.d(TAG, "Category search results: matches=${matched ?: "unknown"}")
                 result
             }
             val searchLists = ModernReflect.findClass("com.android.launcher3.allapps.search.SearchListUtils", loader)
