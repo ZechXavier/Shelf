@@ -539,8 +539,19 @@ internal object LauncherCategoryPageHooker {
             // While a standalone panel is active and in Search mode (or inside panelModeScope),
             // report Drawer Mode to search/IME/color-filter callbacks so asynchronous IME inset animations
             // and search text watchers in Standard Desktop Mode never NPE or crash!
+            // CRITICAL ARCHITECTURAL FIX (v2.4.0):
+            // Previously, `api.mode.drawer` only returned `true` inside synchronous `panelModeScope.withDrawer`
+            // blocks. During `Choreographer.doFrame` animation ticks (opening/closing a 24-app CategoryFolder,
+            // fading sibling category cards, or running Quickstep's app-return spring animation),
+            // `panelModeScope.active` was `false`, so `isInDrawerMode()` flip-flopped between `true` and `false`
+            // 120 times per second! That flip-flopping caused `CategoryFolder` to take the Standard-Mode
+            // code path on animation frames (dropping the All-Apps wallpaper blur, hiding sibling category
+            // cards in `f_25.00s.jpg`, and stuttering on 24-app folders).
+            // Now, while the standalone panel is active on the main thread (`hasActivePanel`), `isInDrawerMode`
+            // stays consistently `true` across every `Choreographer.doFrame` animation tick, and immediately
+            // reverts to native Standard Mode the moment the panel deactivates!
             fun shouldReportDrawerMode(): Boolean =
-                api.panelModeScope.active || sessions.values.any { it.hasActivePanel && it.isPanelSearching }
+                api.panelModeScope.active || sessions.values.any { it.hasActivePanel }
             install(api.mode.drawer) { chain ->
                 if (shouldReportDrawerMode()) true else chain.proceed()
             }
@@ -672,10 +683,7 @@ internal object LauncherCategoryPageHooker {
             // ROOT-CAUSE FIX 2: `getFirstMatchForAppClose` must synchronously lock the panel
             // surface visible, keep workspace offscreen, close the folder if threshold expired,
             // and return a guaranteed-attached, visible View on `apps`!
-            val appCloseTarget = ModernReflect.findClass("com.android.launcher.Launcher", loader)
-                .getDeclaredMethod("getFirstMatchForAppClose", Int::class.javaPrimitiveType,
-                    android.os.UserHandle::class.java, String::class.java)
-            check(!Modifier.isAbstract(appCloseTarget.modifiers)) { "App-close target must have an implementation" }
+            val appCloseTarget = api.launcher.declaredMethods.single { it.name == "getFirstMatchForAppClose" }
             if (!ModernHookRuntime.requireModule().deoptimize(appCloseTarget)) HookLog.w(TAG, "Category app close caller deoptimization unavailable")
             install(appCloseTarget) { chain ->
                 val session = sessions[chain.thisObject]

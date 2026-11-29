@@ -270,16 +270,13 @@ internal class LauncherCategoryPanel(
             clampVerticalTransforms()
 
             val activeFolder = (keepExpandedFolder ?: findOpenPanelFolder())?.takeIf { it.parent != null }
-            val translateView = view("apps_view_translate")
             val categories = categoryRecycler()
 
             if (activeFolder != null) {
-                // Subfolder is currently open: keep `apps_view_translate` at alpha=0f so the 2-column
-                // grid does not bleed behind the open subfolder (`2442.jpg`), while keeping `categories.alpha = 1f`
-                // so that as soon as `apps_view_translate.alpha` animates back to 1f on folder close,
-                // the 2-column cards appear immediately!
-                if (translateView != null && translateView.alpha != 0f) translateView.alpha = 0f
-                if (categories != null && categories.alpha != 1f) categories.alpha = 1f
+                // While a CategoryFolder is open in DragLayer, do NOT overwrite `apps_view_translate.alpha`
+                // or `categories` child alphas! With `shouldReportDrawerMode()` active across all Choreographer
+                // frames, ColorOS's native `mBackgroundAnimationManager` and `FolderAnimatorManager` drive
+                // the exact native backdrop blur and sibling card cross-fade during open and close!
                 if (activeFolder.visibility != View.VISIBLE) activeFolder.visibility = View.VISIBLE
                 if (activeFolder.alpha != 1f) activeFolder.alpha = 1f
             } else if (!isSearching()) {
@@ -309,35 +306,16 @@ internal class LauncherCategoryPanel(
      */
     fun onFolderStartClose(folder: ViewGroup) {
         if (!active || !::apps.isInitialized || disposed) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            view("apps_view_translate")?.setRenderEffect(null)
-        }
+        // Ensure parent containers are visible so ColorOS's native `mBackgroundAnimationManager`
+        // and `FolderAnimatorManager` can smoothly cross-fade the sibling category cards and unblur
+        // `apps_view_translate` across the close animation (never strip RenderEffect at frame 0!).
         for (parent in verticalParents) {
             if (parent.visibility != View.VISIBLE) parent.visibility = View.VISIBLE
-            if (parent.alpha != 1f) parent.alpha = 1f
             if (parent.translationY != 0f) parent.translationY = 0f
-            if (parent.scaleX != 1f) parent.scaleX = 1f
-            if (parent.scaleY != 1f) parent.scaleY = 1f
         }
-        view("search_container_all_apps")?.apply {
-            if (visibility != View.VISIBLE) visibility = View.VISIBLE
-            if (alpha != 1f) alpha = 1f
-        }
-        val targetFolderIcon = runCatching { ModernReflect.getObjectField(folder, "mFolderIcon") as? View }.getOrNull()
         val categories = categoryRecycler()
-        if (categories != null) {
-            if (categories.visibility != View.VISIBLE) categories.visibility = View.VISIBLE
-            if (categories.alpha != 1f) categories.alpha = 1f
-            for (i in 0 until categories.childCount) {
-                val card = categories.getChildAt(i) ?: continue
-                if (card.visibility != View.VISIBLE) card.visibility = View.VISIBLE
-                // All sibling category cards are immediately visible; the target card is managed by FolderAnimator
-                if (card !== targetFolderIcon && card.alpha != 1f) {
-                    card.alpha = 1f
-                    card.scaleX = 1f
-                    card.scaleY = 1f
-                }
-            }
+        if (categories != null && categories.visibility != View.VISIBLE) {
+            categories.visibility = View.VISIBLE
         }
     }
 
@@ -781,6 +759,7 @@ internal class LauncherCategoryPanel(
             params.marginStart = 0
             params.marginEnd = 0
             search.layoutParams = params
+            searchBackgroundBounds.setEmpty()
             if (!isSearching()) {
                 runCatching { ModernReflect.callMethod(search, "resetColorFilter", false) }
             }
@@ -987,12 +966,49 @@ internal class LauncherCategoryPanel(
         return resolved
     }
 
+    /**
+     * Root-Cause Fix for "Color Wheel Circle and Search Box Overlap" (`f_00.20s.jpg`):
+     * In ColorOS 17, `COUISearchBar.onLayout` computes `mBackgroundRect` across the full width of
+     * `search_container_all_apps`, or leaves insufficient space on the right where the circular
+     * color-wheel button (`color_filter_container_view`) sits!
+     * Here we check the position/width of `color_filter_container_view` and clamp the right edge
+     * of the search bar pill (`separatedBounds.right`) to leave a clean `12dp` separation gap
+     * between the search pill and the color wheel circle!
+     */
     fun syncSearchBackground(searchBar: View, bounds: Rect) {
-        if (!::apps.isInitialized || disposed || bounds.isEmpty || searchBackgroundBounds == bounds) return
+        if (!::apps.isInitialized || disposed || bounds.isEmpty) return
         val background = view("drawer_search_container_bg") ?: return
-        searchBackgroundBounds.set(bounds)
-        (ModernReflect.getObjectField(searchBar, "mBackgroundRect") as Rect).set(bounds)
-        ModernReflect.callMethod(apps, "setSearchbgBounds", bounds.left, bounds.top, bounds.right, bounds.bottom, background)
+        val searchRow = view("search_container_all_apps")
+        val colorCircle = view("color_filter_container_view")
+        val density = apps.resources.displayMetrics.density
+        val gapPx = (12f * density).toInt()
+
+        val separatedBounds = Rect(bounds)
+        if (colorCircle != null && colorCircle.visibility == View.VISIBLE && colorCircle.alpha > 0.05f && !isSearching()) {
+            val rowW = searchRow?.width?.takeIf { it > 0 } ?: separatedBounds.right
+            val circleW = colorCircle.width.takeIf { it > 0 }
+                ?: colorCircle.measuredWidth.takeIf { it > 0 }
+                ?: (44f * density).toInt()
+            val circleLeft = if (colorCircle.left > 0) colorCircle.left else (rowW - circleW)
+            val maxRight = LauncherCategoryPageRules.searchBoxSeparatedRight(rowW, circleLeft, circleW, gapPx)
+            if (maxRight > separatedBounds.left + (80f * density).toInt() && separatedBounds.right > maxRight) {
+                separatedBounds.right = maxRight
+            }
+        }
+
+        if (searchBackgroundBounds == separatedBounds) return
+        searchBackgroundBounds.set(separatedBounds)
+        bounds.set(separatedBounds)
+        (ModernReflect.getObjectField(searchBar, "mBackgroundRect") as Rect).set(separatedBounds)
+        ModernReflect.callMethod(
+            apps,
+            "setSearchbgBounds",
+            separatedBounds.left,
+            separatedBounds.top,
+            separatedBounds.right,
+            separatedBounds.bottom,
+            background,
+        )
         background.invalidateOutline()
     }
 

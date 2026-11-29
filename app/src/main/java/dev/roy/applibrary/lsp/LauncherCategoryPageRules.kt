@@ -70,6 +70,21 @@ internal object LauncherCategoryPageRules {
         )
     }
 
+    /**
+     * Computes the maximum right boundary of the search bar background pill (`drawer_search_container_bg`)
+     * inside `search_container_all_apps` so it always leaves a clean separation gap (`gapPx`, default 12dp)
+     * before the circular color-wheel button (`color_filter_container_view`).
+     */
+    fun searchBoxSeparatedRight(rowWidth: Int, colorCircleLeft: Int, colorCircleWidth: Int, gapPx: Int): Int {
+        if (rowWidth <= 0) return 0
+        val effectiveCircleLeft = when {
+            colorCircleLeft > 0 -> colorCircleLeft
+            colorCircleWidth > 0 -> (rowWidth - colorCircleWidth).coerceAtLeast(0)
+            else -> rowWidth
+        }
+        return (effectiveCircleLeft - gapPx.coerceAtLeast(0)).coerceIn(0, rowWidth)
+    }
+
     fun searchRowWidth(parentWidth: Int, folderGap: Int): Int =
         (parentWidth.coerceAtLeast(0) - folderGap.coerceIn(0, parentWidth.coerceAtLeast(0))).coerceAtLeast(0)
 
