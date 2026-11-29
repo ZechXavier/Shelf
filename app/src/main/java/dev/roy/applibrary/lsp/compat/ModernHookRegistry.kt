@@ -5,7 +5,7 @@ import java.lang.reflect.Executable
 import java.util.concurrent.ConcurrentHashMap
 
 internal object ModernHookRegistry {
-    private val handles = ConcurrentHashMap<String, XposedInterface.MethodUnhooker<*>>()
+    private val handles = ConcurrentHashMap<String, XposedInterface.HookHandle>()
 
     fun installFast(key: String, member: Executable, hooker: XposedInterface.Hooker) {
         handles.remove(key)?.unhook()

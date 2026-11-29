@@ -683,7 +683,10 @@ internal object LauncherCategoryPageHooker {
             // ROOT-CAUSE FIX 2: `getFirstMatchForAppClose` must synchronously lock the panel
             // surface visible, keep workspace offscreen, close the folder if threshold expired,
             // and return a guaranteed-attached, visible View on `apps`!
-            val appCloseTarget = api.launcher.declaredMethods.single { it.name == "getFirstMatchForAppClose" }
+            val appCloseTarget = ModernReflect.findClass("com.android.launcher.Launcher", loader)
+                .getDeclaredMethod("getFirstMatchForAppClose", Int::class.javaPrimitiveType,
+                    android.os.UserHandle::class.java, String::class.java)
+            check(!Modifier.isAbstract(appCloseTarget.modifiers)) { "App-close target must have an implementation" }
             if (!ModernHookRuntime.requireModule().deoptimize(appCloseTarget)) HookLog.w(TAG, "Category app close caller deoptimization unavailable")
             install(appCloseTarget) { chain ->
                 val session = sessions[chain.thisObject]
