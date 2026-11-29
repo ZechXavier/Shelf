@@ -33,11 +33,11 @@ jobs:
           else
             gradle :app:assembleDebug --no-daemon --stacktrace
           fi
-          cp app/build/outputs/apk/debug/*.apk Shelf-v2.2.0-debug.apk
+          cp app/build/outputs/apk/debug/*.apk Shelf-v2.3.0-debug.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Shelf-v2.2.0-debug-apk
-          path: Shelf-v2.2.0-debug.apk
+          name: Shelf-v2.3.0-debug-apk
+          path: Shelf-v2.3.0-debug.apk
           if-no-files-found: error

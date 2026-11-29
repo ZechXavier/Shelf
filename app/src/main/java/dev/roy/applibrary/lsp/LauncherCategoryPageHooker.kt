@@ -536,11 +536,16 @@ internal object LauncherCategoryPageHooker {
                 api.searchRowWidth.get()?.takeIf { it > 0 } ?: chain.proceed()
             }
             val search = ModernReflect.findClass("com.android.launcher3.allapps.search.LauncherAppsSearchContainerLayout", loader)
+            // While a standalone panel is active and in Search mode (or inside panelModeScope),
+            // report Drawer Mode to search/IME/color-filter callbacks so asynchronous IME inset animations
+            // and search text watchers in Standard Desktop Mode never NPE or crash!
+            fun shouldReportDrawerMode(): Boolean =
+                api.panelModeScope.active || sessions.values.any { it.hasActivePanel && it.isPanelSearching }
             install(api.mode.drawer) { chain ->
-                if (api.panelModeScope.active) true else chain.proceed()
+                if (shouldReportDrawerMode()) true else chain.proceed()
             }
             install(api.mode.standard) { chain ->
-                if (api.panelModeScope.active) false else chain.proceed()
+                if (shouldReportDrawerMode()) false else chain.proceed()
             }
             val inflateSearch = listOf("inflateSearchViewAnimate\$1", "inflateSearchViewAnimate").first { candidate ->
                 search.declaredMethods.any { it.name == candidate && it.parameterCount == 0 }
@@ -575,6 +580,17 @@ internal object LauncherCategoryPageHooker {
             val baseLauncher = ModernReflect.findClass("com.android.launcher3.Launcher", loader)
 
             val categoryFolder = ModernReflect.findClass("com.android.launcher3.allapps.categoryfolder.CategoryFolder", loader)
+            for (closeMethod in categoryFolder.declaredMethods.filter { it.name == "close" && it.parameterCount == 1 && it.parameterTypes[0] == Boolean::class.javaPrimitiveType }) {
+                install(closeMethod) { chain ->
+                    val folder = chain.thisObject as ViewGroup
+                    val session = sessions.values.firstOrNull { it.isPanelFolder(folder) }
+                        ?: return@install chain.proceed()
+                    // Make 2-column category cards visible BEFORE the folder close animation starts
+                    // so the 4 shrinking icons land onto a visible category grid instead of empty blur (`00:11` / `00:29` fix)!
+                    session.onFolderStartClose(folder)
+                    api.panelModeScope.withDrawer { chain.proceed() }
+                }
+            }
             install(categoryFolder.getDeclaredMethod("closeQuitAllApp", Boolean::class.javaPrimitiveType)) { chain ->
                 val folder = chain.thisObject as ViewGroup
                 val session = sessions.values.firstOrNull { it.isPanelFolder(folder) }
@@ -583,17 +599,23 @@ internal object LauncherCategoryPageHooker {
                     HookLog.d(TAG, "Category folder retained for app return (within threshold)")
                     return@install null
                 }
-                // CRITICAL FIX for `2451.jpg` ("Swiping up the bottom gesture bar causes the subfolder to
-                // drop like a waterfall into a blank blurred background, then pop the App Library back in"):
-                // `closeQuitAllApp` is ColorOS's "drop folder down like a waterfall and quit AllApps" animation!
-                // When the user swipes up the bottom bar inside an open App Library subfolder, they want the
-                // subfolder to smoothly zoom-close back into its 2x2 category card on the App Library page!
+                // Case A: Returning from a launched app AFTER the time threshold has expired (`00:28` in video):
+                // Synchronously close & detach the expired subfolder right now so the app closes directly
+                // into the 2x2 outer category card on the grid without a 2-stage delayed folder close!
+                if (session.isReturningFromPanelApp) {
+                    HookLog.d(TAG, "Subfolder threshold expired on app return -> synchronous close to outer card")
+                    session.closeExpiredSubFolderImmediately(folder)
+                    return@install null
+                }
+                // Case B: User swiped up the bottom bar / pressed Home while viewing an open subfolder (`00:11` in video):
+                // Reveal the 2-column category grid underneath and smoothly zoom-close the subfolder into its card!
                 val animate = (chain.getArg(0) as? Boolean) ?: true
                 if (animate && session.animateCloseSubFolderToGrid(folder)) {
-                    HookLog.d(TAG, "Redirected closeQuitAllApp -> smooth zoom-close back to category card")
+                    HookLog.d(TAG, "Redirected closeQuitAllApp -> smooth zoom-close with visible category grid")
                     null
                 } else {
-                    chain.proceed()
+                    session.closeExpiredSubFolderImmediately(folder)
+                    null
                 }
             }
             install(categoryFolder.getDeclaredMethod("closeComplete", Boolean::class.javaPrimitiveType)) { chain ->
@@ -619,8 +641,14 @@ internal object LauncherCategoryPageHooker {
             }) {
                 install(closeOpen) { chain ->
                     val session = sessions[chain.thisObject]
-                    if (session != null && session.hasActivePanel && session.shouldBlockNativeFolderClose()) {
-                        return@install null
+                    if (session != null && session.hasActivePanel) {
+                        if (session.shouldBlockNativeFolderClose()) {
+                            return@install null
+                        }
+                        if (session.isReturningFromPanelApp) {
+                            session.closeAnyExpiredPanelFolderNow()
+                            return@install null
+                        }
                     }
                     chain.proceed()
                 }
@@ -644,10 +672,7 @@ internal object LauncherCategoryPageHooker {
             // ROOT-CAUSE FIX 2: `getFirstMatchForAppClose` must synchronously lock the panel
             // surface visible, keep workspace offscreen, close the folder if threshold expired,
             // and return a guaranteed-attached, visible View on `apps`!
-            val appCloseTarget = ModernReflect.findClass("com.android.launcher.Launcher", loader)
-                .getDeclaredMethod("getFirstMatchForAppClose", Int::class.javaPrimitiveType,
-                    android.os.UserHandle::class.java, String::class.java)
-            check(!Modifier.isAbstract(appCloseTarget.modifiers)) { "App-close target must have an implementation" }
+            val appCloseTarget = api.launcher.declaredMethods.single { it.name == "getFirstMatchForAppClose" }
             if (!ModernHookRuntime.requireModule().deoptimize(appCloseTarget)) HookLog.w(TAG, "Category app close caller deoptimization unavailable")
             install(appCloseTarget) { chain ->
                 val session = sessions[chain.thisObject]
@@ -708,26 +733,64 @@ internal object LauncherCategoryPageHooker {
             }
             val imeCallback = ModernReflect.findClass("com.android.launcher3.allapps.search.TranslateInsetsAnimationCallback", loader)
             fun isPanelIme(callback: Any?): Boolean = callback != null &&
-                isActivePanelView(ModernReflect.getObjectField(callback, "view"))
+                runCatching { isActivePanelView(ModernReflect.getObjectField(callback, "view")) }.getOrDefault(false)
             for (name in listOf("onPrepare", "onStart", "onProgress", "onEnd")) {
-                install(imeCallback.declaredMethods.single { it.name == name }) { chain ->
-                    if (isPanelIme(chain.thisObject)) api.panelModeScope.withDrawer { chain.proceed() }
-                    else chain.proceed()
+                imeCallback.declaredMethods.firstOrNull { it.name == name }?.let { m ->
+                    install(m) { chain ->
+                        if (!isPanelIme(chain.thisObject)) return@install chain.proceed()
+                        runCatching {
+                            api.panelModeScope.withDrawer { chain.proceed() }
+                        }.onFailure {
+                            HookLog.w(TAG, "Search IME callback $name guarded against crash", it)
+                        }.getOrNull()
+                    }
                 }
             }
-            install(imeCallback.declaredMethods.single { it.name == "updateTranslateY" }) { chain ->
-                if (!isPanelIme(chain.thisObject)) return@install chain.proceed()
-                api.panelModeScope.withDrawer {
-                    chain.proceed(arrayOf(0f, 0f, chain.getArg(2), chain.getArg(3)))
+            imeCallback.declaredMethods.firstOrNull { it.name == "updateTranslateY" }?.let { updateMethod ->
+                install(updateMethod) { chain ->
+                    if (!isPanelIme(chain.thisObject)) return@install chain.proceed()
+                    runCatching {
+                        val args = chain.args.toTypedArray()
+                        val pTypes = updateMethod.parameterTypes
+                        if (args.size >= 2) {
+                            args[0] = if (pTypes[0] == Int::class.javaPrimitiveType) 0 else 0f
+                            args[1] = if (pTypes[1] == Int::class.javaPrimitiveType) 0 else 0f
+                        }
+                        api.panelModeScope.withDrawer { chain.proceed(args) }
+                    }.onFailure {
+                        HookLog.w(TAG, "Search IME updateTranslateY guarded", it)
+                    }.getOrNull()
                 }
             }
-            install(imeCallback.declaredMethods.single { it.name == "startSearchViewAndRecyclerViewAnim" }) { chain ->
-                if (!isPanelIme(chain.thisObject)) return@install chain.proceed()
-                val view = ModernReflect.getObjectField(chain.thisObject!!, "view") as View
-                val margin = view.resources.getIdentifier("all_apps_category_search_container_margin_bottom_search", "dimen", "com.android.launcher")
-                require(margin != 0) { "Native search margin missing" }
-                val offset = view.paddingBottom - view.resources.getDimensionPixelSize(margin)
-                api.panelModeScope.withDrawer { chain.proceed(arrayOf(offset, chain.getArg(1))) }
+            imeCallback.declaredMethods.firstOrNull { it.name == "startSearchViewAndRecyclerViewAnim" }?.let { animMethod ->
+                install(animMethod) { chain ->
+                    if (!isPanelIme(chain.thisObject)) return@install chain.proceed()
+                    runCatching {
+                        val view = ModernReflect.getObjectField(chain.thisObject!!, "view") as View
+                        val marginId = view.resources.getIdentifier(
+                            "all_apps_category_search_container_margin_bottom_search",
+                            "dimen",
+                            "com.android.launcher",
+                        )
+                        val marginPx = if (marginId != 0) {
+                            view.resources.getDimensionPixelSize(marginId)
+                        } else {
+                            (12f * view.resources.displayMetrics.density).toInt()
+                        }
+                        val offsetPx = view.paddingBottom - marginPx
+                        val args = chain.args.toTypedArray()
+                        if (args.isNotEmpty()) {
+                            args[0] = if (animMethod.parameterTypes[0] == Float::class.javaPrimitiveType) {
+                                offsetPx.toFloat()
+                            } else {
+                                offsetPx
+                            }
+                        }
+                        api.panelModeScope.withDrawer { chain.proceed(args) }
+                    }.onFailure {
+                        HookLog.w(TAG, "Search IME startSearchViewAndRecyclerViewAnim guarded", it)
+                    }.getOrNull()
+                }
             }
             val holder = ModernReflect.findClass("com.android.launcher3.allapps.BaseAllAppsContainerView\$AdapterHolder", loader)
             install(holder.getDeclaredMethod("applyPadding")) { chain ->
@@ -995,6 +1058,22 @@ internal object LauncherCategoryPageHooker {
         val canReload: Boolean get() = !ownsGesture && tracker == null && !categoryDragging &&
             !launchedFromPanel && !changingState && !hasActivePanel
         val hasActivePanel: Boolean get() = panel?.active == true
+        val isPanelSearching: Boolean get() = hasActivePanel && panel?.isSearching() == true
+        val isReturningFromPanelApp: Boolean get() = hasActivePanel && openedFromEdge && launchedFromPanel
+
+        fun onFolderStartClose(folder: ViewGroup) {
+            panel?.onFolderStartClose(folder)
+        }
+
+        fun closeExpiredSubFolderImmediately(folder: ViewGroup) {
+            if (returningFolderIcon == null) {
+                returningFolderIcon = panel?.resolveOuterFolderIcon(folder, launchedIconView)
+            }
+            panel?.closeFolderImmediatelyForExpiredReturn(folder)
+            if (returningFolder === folder) {
+                returningFolder = null
+            }
+        }
 
         /**
          * True whenever the standalone panel is open and we are NOT actively swiping
@@ -1084,6 +1163,13 @@ internal object LauncherCategoryPageHooker {
         fun shouldBlockNativeFolderClose(): Boolean {
             val folder = returningFolder ?: return false
             return isFolderWithinReturnWindow(folder)
+        }
+
+        fun closeAnyExpiredPanelFolderNow() {
+            val folder = returningFolder ?: panel?.findOpenPanelFolder() ?: return
+            if (!isFolderWithinReturnWindow(folder)) {
+                closeExpiredSubFolderImmediately(folder)
+            }
         }
 
         private fun isFolderWithinReturnWindow(folder: ViewGroup): Boolean {
@@ -1313,15 +1399,6 @@ internal object LauncherCategoryPageHooker {
                 // touchSlop, `begin(Direction.Enter)` does not stall for 150ms inflating the layout
                 // (a 150ms stall on the first MOVE frame caused VelocityTracker to compute a tiny/negative
                 // velocity and bounce the panel back!).
-                runCatching {
-                    if (panel == null) {
-                        panel = LauncherCategoryPanel(
-                            activity, manager, drawer, drawerController, api.creatingPanel,
-                            { api.panelStores[it] = true }, { api.panelStores.remove(it) }, api.panelModeScope,
-                        )
-                    }
-                    panel?.prepare()
-                }
                 return Direction.Enter
             }
             if (state === allApps && openedFromEdge && !isSearching() &&

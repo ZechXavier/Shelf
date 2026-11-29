@@ -12,8 +12,8 @@ android {
         applicationId = "dev.roy.applibrary"
         minSdk = 35
         targetSdk = 36
-        versionCode = 14
-        versionName = "2.2.0"
+        versionCode = 13
+        versionName = "2.3.0"
         buildConfigField("long", "APP_BUILD_TIMESTAMP", "${System.currentTimeMillis()}L")
         ndk {
             abiFilters += listOf("arm64-v8a")
