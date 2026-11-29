@@ -12,7 +12,7 @@ android {
         applicationId = "dev.roy.applibrary"
         minSdk = 35
         targetSdk = 36
-        versionCode = 13
+        versionCode = 15
         versionName = "2.3.0"
         buildConfigField("long", "APP_BUILD_TIMESTAMP", "${System.currentTimeMillis()}L")
         ndk {
