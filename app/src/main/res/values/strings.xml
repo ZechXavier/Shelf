@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Shelf</string>
+    <string name="settings_subtitle">ColorOS 17 仿 iOS 资源库 · 独立模块</string>
+    <string name="xposed_description">Shelf：在桌面最后一页继续左滑进入仿 iOS 资源库（支持子文件夹时间阈值动态回退、实时状态检测与 OLED 纯黑主题）</string>
+    <string name="settings_intro">在桌面最后一页继续左滑进入资源库，应用按分类排列，同时兼容标准桌面与抽屉桌面模式。</string>
+    <string name="settings_toggle">启用仿 iOS 资源库</string>
+    <string name="settings_saved_on">已开启并同步至框架。若刚修改开关，请点击右上角电源按钮重启桌面作用域生效。</string>
+    <string name="settings_saved_off">已关闭。重启桌面作用域后资源库入口将停用。</string>
+    <string name="settings_save_failed">保存失败，请重试。</string>
+    <string name="settings_sync_failed">同步至 Xposed 框架服务失败，请确认已在管理器中勾选本模块</string>
+    <string name="settings_framework_on">框架侧开关：已启用 (RemotePreferences 已同步)</string>
+    <string name="settings_framework_off">框架侧开关：已关闭</string>
+    <string name="settings_framework_unknown">框架侧开关：等待框架服务连接</string>
+    <string name="settings_framework_unknown_empty">框架侧开关：首次初始化中</string>
+    <string name="settings_scope">作用域配置：在 LSPosed / Vector 中启用本模块，仅勾选 com.android.launcher（系统桌面），请勿勾选其他应用。</string>
+    <string name="settings_restart">快速生效：点击右上角电源图标即可一键重启系统桌面作用域（需授予 Root 权限）。</string>
+    <string name="settings_about">开源致谢：本模块基于 MiToverG422/ONEXTBox (GPL-3.0, commit 0e7eaaa) 独立重构，完整许可证见 LICENSE 与 NOTICE.md。</string>
+    <string name="settings_version">版本 %1$s (dev.roy.applibrary)</string>
+</resources>

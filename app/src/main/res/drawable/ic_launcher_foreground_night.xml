@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer Frosted Glass Folder Container (centred 23..85, corner radius 14) -->
+    <path
+        android:pathData="M37,23 H71 Q85,23 85,37 V71 Q85,85 71,85 H37 Q23,85 23,71 V37 Q23,23 37,23 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#4DFFFFFF">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="23"
+                android:startY="23"
+                android:endX="85"
+                android:endY="85"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#38FFFFFF" />
+                <item android:offset="1.0" android:color="#18FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Top-Left Big App Tile (Warm Coral / Sunset Orange gradient, 30..51.5) -->
+    <path android:pathData="M35.5,30 H46 Q51.5,30 51.5,35.5 V46 Q51.5,51.5 46,51.5 H35.5 Q30,51.5 30,46 V35.5 Q30,30 35.5,30 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30"
+                android:startY="30"
+                android:endX="51.5"
+                android:endY="51.5"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF7E67" />
+                <item android:offset="1.0" android:color="#F43F5E" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Top-Right Big App Tile (Crisp Sky Cyan / Blue gradient, 56.5..78) -->
+    <path android:pathData="M62,30 H72.5 Q78,30 78,35.5 V46 Q78,51.5 72.5,51.5 H62 Q56.5,51.5 56.5,46 V35.5 Q56.5,30 62,30 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="56.5"
+                android:startY="30"
+                android:endX="78"
+                android:endY="51.5"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#38BDF8" />
+                <item android:offset="1.0" android:color="#2563EB" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bottom-Left Big App Tile (Emerald / Mint Green gradient, 30..51.5, Y: 56.5..78) -->
+    <path android:pathData="M35.5,56.5 H46 Q51.5,56.5 51.5,62 V72.5 Q51.5,78 46,78 H35.5 Q30,78 30,72.5 V62 Q30,56.5 35.5,56.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30"
+                android:startY="56.5"
+                android:endX="51.5"
+                android:endY="78"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#34D399" />
+                <item android:offset="1.0" android:color="#059669" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bottom-Right iOS App Library 2x2 Sub-Folder Mini Tiles (X: 56.5..78, Y: 56.5..78) -->
+    <!-- Mini 1 (Top-Left: Amber Gold, 56.5..65.8, Y: 56.5..65.8) -->
+    <path android:pathData="M59.2,56.5 H63.1 Q65.8,56.5 65.8,59.2 V63.1 Q65.8,65.8 63.1,65.8 H59.2 Q56.5,65.8 56.5,63.1 V59.2 Q56.5,56.5 59.2,56.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="56.5"
+                android:startY="56.5"
+                android:endX="65.8"
+                android:endY="65.8"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FBBF24" />
+                <item android:offset="1.0" android:color="#D97706" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Mini 2 (Top-Right: Violet Purple, 68.7..78, Y: 56.5..65.8) -->
+    <path android:pathData="M71.4,56.5 H75.3 Q78,56.5 78,59.2 V63.1 Q78,65.8 75.3,65.8 H71.4 Q68.7,65.8 68.7,63.1 V59.2 Q68.7,56.5 71.4,56.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="68.7"
+                android:startY="56.5"
+                android:endX="78"
+                android:endY="65.8"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#C084FC" />
+                <item android:offset="1.0" android:color="#7C3AED" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Mini 3 (Bottom-Left: Pure Frosted White, 56.5..65.8, Y: 68.7..78) -->
+    <path android:pathData="M59.2,68.7 H63.1 Q65.8,68.7 65.8,71.4 V75.3 Q65.8,78 63.1,78 H59.2 Q56.5,78 56.5,75.3 V71.4 Q56.5,68.7 59.2,68.7 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="56.5"
+                android:startY="68.7"
+                android:endX="65.8"
+                android:endY="78"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FFFFFF" />
+                <item android:offset="1.0" android:color="#CBD5E1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Mini 4 (Bottom-Right: Translucent Glass Pill, 68.7..78, Y: 68.7..78) -->
+    <path android:pathData="M71.4,68.7 H75.3 Q78,68.7 78,71.4 V75.3 Q78,78 75.3,78 H71.4 Q68.7,78 68.7,75.3 V71.4 Q68.7,68.7 71.4,68.7 Z"
+        android:fillColor="#99E2E8F0" />
+</vector>
