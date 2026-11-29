@@ -58,6 +58,8 @@ internal object FeatureConfig {
     @Volatile
     var onEnabled: (() -> Unit)? = null
 
+    fun currentFolderThresholdMs(): Long = folderReturnThresholdMs
+
     fun pushEntries(
         checked: Boolean,
         revision: Long,
