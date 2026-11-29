@@ -171,14 +171,23 @@ internal object LauncherCategoryPageRules {
      * 2. As long as the user doesn't fling backward (`speed >= -effectiveFling * 0.35f`), a swipe distance of
      *    `width * 0.22f` (22% of screen width) completes the transition smoothly on the first try.
      */
+    /**
+     * Root-Cause Fix for Log `14:33:16.972 ~ 14:33:19.107` (consecutive Enter swipes settling to `visible=false`):
+     * On a 1440p screen (`width ~ 1264-1440px`), `effectiveFling` was clamped to `750 px/s` while the distance
+     * fallback was `width * 0.22f` (~300px). A natural single-thumb flick of 80-250px with release velocity
+     * 220-700 px/s fell below BOTH thresholds and bounced back!
+     * Now:
+     * 1. Any forward flick (`distance > 16f`) with forward speed >= `220f` px/s completes immediately.
+     * 2. Any drag past `width * 0.14f` (~180px) completes as long as the user didn't actively flick backward (`speed >= -200f`).
+     */
     fun shouldComplete(dx: Float, width: Float, velocity: Float, direction: Direction, flingThreshold: Float): Boolean {
         if (!dx.isFinite() || !width.isFinite() || width <= 0f || !velocity.isFinite()) return false
         val distance = forwardDistance(dx, direction)
         val speed = forwardDistance(velocity, direction)
-        val effectiveFling = flingThreshold.coerceIn(150f, 750f)
-        if (distance > 18f && speed >= effectiveFling) return true
-        if (speed < -effectiveFling * 0.5f) return false
-        return distance > width * 0.22f
+        val effectiveFling = flingThreshold.coerceIn(140f, 260f)
+        if (distance > 16f && speed >= effectiveFling) return true
+        if (speed < -effectiveFling * 0.8f) return false
+        return distance > width * 0.14f
     }
 
     data class Offsets(val workspace: Float, val apps: Float)

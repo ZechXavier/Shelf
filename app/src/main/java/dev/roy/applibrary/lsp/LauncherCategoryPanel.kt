@@ -84,12 +84,6 @@ internal class LauncherCategoryPanel(
 
     private val bubbleClass = ModernReflect.findClass("com.android.launcher3.BubbleTextView", drawer.javaClass.classLoader)
 
-    /**
-     * Event-driven layout & window-insets listener (v2.3.0 Thermal & Lag Fix):
-     * Instead of polling `ViewCompat.getRootWindowInsets(apps)` 120 times per second inside
-     * `OnPreDrawListener`, we only mark `layoutDirty = true` when the view size or WindowInsets
-     * actually changes!
-     */
     private val layoutChangeListener = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
         if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
             layoutDirty = true
@@ -131,6 +125,12 @@ internal class LauncherCategoryPanel(
             }
             store = requireNotNull(ModernReflect.callMethod(apps, "getAppsStore"))
             registerStore(store)
+            // Populate store BEFORE addView(apps) so search_container_all_apps.onAttachedToWindow()
+            // initializes its search algorithm with all 150 apps already bound!
+            snapshotHealthyDrawerApps()
+            syncStore(drawerStore)
+            ensureSearchAppsPopulated()
+
             controller = ModernReflect.newInstance(drawerController.javaClass, activity)
             val nativeTranslate = ModernReflect.getObjectField(drawerController, "mTranslateAppsView") as View
             ModernReflect.setObjectField(controller, "mTranslateAppsView", requireNotNull(apps.findViewById<View>(nativeTranslate.id)))
@@ -150,10 +150,10 @@ internal class LauncherCategoryPanel(
             ModernReflect.callMethod(apps, "setInsets", insets)
             panelListeners.addAll(listeners().filter { listener -> before.none { it === listener } })
             panelListeners.forEach { listeners().remove(it) }
-            snapshotHealthyDrawerApps()
             syncStore(drawerStore)
             ModernReflect.callMethod(apps, "updateCategoryTabVisibility", true, false)
             ModernReflect.callMethod(apps, "switchToTab", 1)
+            ensureCategories()
             applyLayout()
             apps.addOnLayoutChangeListener(layoutChangeListener)
             ViewCompat.setOnApplyWindowInsetsListener(apps) { _, windowInsets ->
@@ -209,6 +209,18 @@ internal class LauncherCategoryPanel(
         topBlur?.warmUpBlur()
     }
 
+    /**
+     * Root-Cause Fix for Log `14:31:25.280` (`NoSuchMethodException: CategoryFolder#isOpen/0`):
+     * On ColorOS 17 (`PME110EX_17.0.1.200`), `CategoryFolder` does not declare a 0-arg `isOpen()`
+     * method on its class; it uses `AbstractFloatingView.mIsOpen`.
+     */
+    private fun isCategoryFolderOpen(folder: ViewGroup): Boolean {
+        if (folder.parent == null || folder.visibility != View.VISIBLE) return false
+        return runCatching {
+            ModernReflect.getObjectField(folder, "mIsOpen") as? Boolean
+        }.getOrNull() ?: (folder.alpha > 0.05f)
+    }
+
     fun findOpenPanelFolder(): ViewGroup? {
         if (!active || !::apps.isInitialized || disposed) return null
         val dragLayer = runCatching { ModernReflect.callMethod(activity, "getDragLayer") as? ViewGroup }.getOrNull()
@@ -216,8 +228,7 @@ internal class LauncherCategoryPanel(
         for (i in 0 until dragLayer.childCount) {
             val child = dragLayer.getChildAt(i) as? ViewGroup ?: continue
             if (child.javaClass.name == "com.android.launcher3.allapps.categoryfolder.CategoryFolder" &&
-                ownsFolder(child) && child.parent != null &&
-                runCatching { ModernReflect.callMethod(child, "isOpen") == true }.getOrDefault(true)
+                ownsFolder(child) && isCategoryFolderOpen(child)
             ) {
                 return child
             }
@@ -225,24 +236,6 @@ internal class LauncherCategoryPanel(
         return null
     }
 
-    /**
-     * Ensures the standalone panel surface is visible and properly aligned.
-     *
-     * CRITICAL FIX for `frame_29.30s.jpg` (4 tiny icons floating over empty blur on folder close)
-     * AND `2442.jpg` (open subfolder overlapping 2-column category cards):
-     * How does ColorOS 17 natively hide the 2-column category cards when a `CategoryFolder` is open?
-     * ColorOS's `CategoryFolder` sets `apps_view_translate.alpha = 0f` (or `b_level_apps_view_translate.alpha = 0f`)
-     * via `mBackgroundAnimationManager` when the folder opens, and animates `apps_view_translate.alpha`
-     * from `0f -> 1f` while the folder closes!
-     * - We must NEVER set `categories.alpha = 0f` (because ColorOS's folder close animation does NOT
-     *   know that we set `categories.alpha = 0f`, leaving `categories` invisible during the entire
-     *   folder close animation as seen in `frame_29.30s.jpg`!).
-     * - Instead, when `activeFolder != null` (a subfolder is open in `DragLayer`), we let
-     *   `apps_view_translate.alpha = 0f` hide the 2-column grid (so `2442.jpg` overlap never happens),
-     *   and when `CategoryFolder` starts closing (`animateCloseOpenSubFolder` or native tap-outside close),
-     *   `apps_view_translate.alpha` is restored to `1f` so the 2-column category cards are visible
-     *   as the 4 quadrant icons shrink back into their card!
-     */
     fun lockPanelSurfaceVisible(keepExpandedFolder: ViewGroup? = null) {
         if (!active || !::apps.isInitialized || disposed || lockingSurface) return
         lockingSurface = true
@@ -273,10 +266,6 @@ internal class LauncherCategoryPanel(
             val categories = categoryRecycler()
 
             if (activeFolder != null) {
-                // While a CategoryFolder is open in DragLayer, do NOT overwrite `apps_view_translate.alpha`
-                // or `categories` child alphas! With `shouldReportDrawerMode()` active across all Choreographer
-                // frames, ColorOS's native `mBackgroundAnimationManager` and `FolderAnimatorManager` drive
-                // the exact native backdrop blur and sibling card cross-fade during open and close!
                 if (activeFolder.visibility != View.VISIBLE) activeFolder.visibility = View.VISIBLE
                 if (activeFolder.alpha != 1f) activeFolder.alpha = 1f
             } else if (!isSearching()) {
@@ -299,16 +288,8 @@ internal class LauncherCategoryPanel(
         }
     }
 
-    /**
-     * Called right when a panel `CategoryFolder` starts its close animation (whether by tapping
-     * outside, swiping back, or swiping up the bottom bar) so that the underlying 2-column category
-     * grid is visible behind the shrinking folder instead of an empty blurred screen (`frame_29.30s.jpg`).
-     */
     fun onFolderStartClose(folder: ViewGroup) {
         if (!active || !::apps.isInitialized || disposed) return
-        // Ensure parent containers are visible so ColorOS's native `mBackgroundAnimationManager`
-        // and `FolderAnimatorManager` can smoothly cross-fade the sibling category cards and unblur
-        // `apps_view_translate` across the close animation (never strip RenderEffect at frame 0!).
         for (parent in verticalParents) {
             if (parent.visibility != View.VISIBLE) parent.visibility = View.VISIBLE
             if (parent.translationY != 0f) parent.translationY = 0f
@@ -555,6 +536,7 @@ internal class LauncherCategoryPanel(
                 }
                 releaseClosedFolder(folder, nodes)
             }
+            prepareIconReturn(null)
         } finally {
             finishingFolders = false
         }
@@ -586,19 +568,19 @@ internal class LauncherCategoryPanel(
 
     fun finishClosingFolders(force: Boolean = false) {
         if (!active || finishingFolders) return
-        val dragLayer = ModernReflect.callMethod(activity, "getDragLayer") as ViewGroup
+        val dragLayer = runCatching { ModernReflect.callMethod(activity, "getDragLayer") as? ViewGroup }.getOrNull() ?: return
         val folders = (0 until dragLayer.childCount).map { dragLayer.getChildAt(it) }
             .filterIsInstance<ViewGroup>().filter {
                 it.javaClass.name == "com.android.launcher3.allapps.categoryfolder.CategoryFolder" && ownsFolder(it) &&
-                    (force || ModernReflect.callMethod(it, "isOpen") != true)
+                    (force || !isCategoryFolderOpen(it))
             }
         finishingFolders = true
         try {
             modeScope.withDrawer {
                 for (folder in folders) {
                     val nodes = folderAnimationNodes(folder)
-                    ModernReflect.callMethod(folder, "resetFolderAnimator")
-                    if (folder.parent != null) ModernReflect.callMethod(folder, "close", false)
+                    runCatching { ModernReflect.callMethod(folder, "resetFolderAnimator") }
+                    if (folder.parent != null) runCatching { ModernReflect.callMethod(folder, "close", false) }
                     releaseClosedFolder(folder, nodes)
                 }
             }
@@ -643,8 +625,10 @@ internal class LauncherCategoryPanel(
             val count = sourceApps.size
             val flags = ModernReflect.getObjectField(drawerStore, "mModelFlags") as Int
             val targetFlags = ModernReflect.getObjectField(store, "mModelFlags") as Int
-            if (LauncherCategoryPageRules.sameAppSnapshot(sourceApps, targetApps, flags, targetFlags)) return
-            modeScope.withDrawer { ModernReflect.callMethod(store, "setApps", sourceApps, 0, count, flags) }
+            if (!LauncherCategoryPageRules.sameAppSnapshot(sourceApps, targetApps, flags, targetFlags)) {
+                modeScope.withDrawer { ModernReflect.callMethod(store, "setApps", sourceApps, 0, count, flags) }
+            }
+            ensureSearchAppsPopulated()
         } finally {
             synchronizing = false
         }
@@ -687,16 +671,55 @@ internal class LauncherCategoryPanel(
         }
     }
 
+    /**
+     * Root-Cause Fix for Log `16:32:57 ~ 16:33:15` (`Category search results: matches=0`):
+     * Ensures `apps.getApps()` (`mAh[0].mApps`), `mAh[SEARCH].mApps`, and `search_container_all_apps`'s
+     * internal `mApps` list are always populated inside `modeScope.withDrawer` whenever `syncStore`,
+     * `ensureCategories`, or `onSearchBarClick` runs.
+     */
+    fun ensureSearchAppsPopulated() {
+        if (!::apps.isInitialized || !::store.isInitialized || disposed) return
+        val installedCount = storeFullApps(store).size
+        if (installedCount == 0) return
+        runCatching {
+            val candidateLists = LinkedHashSet<Any>()
+            runCatching { ModernReflect.callMethod(apps, "getApps") }.getOrNull()?.let { candidateLists.add(it) }
+            runCatching { ModernReflect.callMethod(apps, "getSearchResultList") }.getOrNull()?.let { candidateLists.add(it) }
+            runCatching { ModernReflect.getObjectField(apps, "mAllAppsList") }.getOrNull()?.let { candidateLists.add(it) }
+            val holders = runCatching { ModernReflect.getObjectField(apps, "mAh") as? Array<*> }.getOrNull()
+            if (holders != null) {
+                for (holder in holders) {
+                    if (holder == null) continue
+                    runCatching { ModernReflect.getObjectField(holder, "mApps") }.getOrNull()?.let { candidateLists.add(it) }
+                }
+            }
+            findSearchContainer()?.let { searchContainer ->
+                runCatching { ModernReflect.getObjectField(searchContainer, "mApps") }.getOrNull()?.let { candidateLists.add(it) }
+            }
+            for (listObj in candidateLists) {
+                val currentApps = runCatching { ModernReflect.callMethod(listObj, "getApps") as? List<*> }.getOrNull()
+                if (currentApps == null || currentApps.isEmpty()) {
+                    modeScope.withDrawer {
+                        runCatching { ModernReflect.callMethod(listObj, "onAppsUpdated") }
+                    }
+                }
+            }
+        }
+    }
+
     fun ensureCategories() {
         if (!::store.isInitialized || disposed) return
+        val installed = storeFullApps(store)
+        if (installed.isEmpty()) return
+
         val list = requireNotNull(ModernReflect.callMethod(apps, "getAppsForCategory"))
         val items = ModernReflect.callMethod(list, "getCategoryAdapterItems") as List<*>
-        val installed = storeFullApps(store)
-        if (items.isEmpty() && installed.isNotEmpty()) {
+        if (items.isEmpty()) {
             ModernReflect.callMethod(list, "invalidateCategoryDataFingerprint")
             ModernReflect.setObjectField(list, "isNeedAnimation", false)
             modeScope.withDrawer { ModernReflect.callMethod(list, "onAppsUpdated") }
         }
+        ensureSearchAppsPopulated()
     }
 
     fun applyLayout() {
@@ -721,6 +744,73 @@ internal class LauncherCategoryPanel(
             if (parent.scaleY != 1f) parent.scaleY = 1f
         }
         view("search_container_all_apps")?.let { if (it.translationY != 0f) it.translationY = 0f }
+    }
+
+    /**
+     * Returns the effective width available for the search bar box inside `search_container_all_apps`
+     * when the circular color-wheel button (`color_filter_container_view`) is visible on the right.
+     */
+    fun effectiveSearchBoxWidth(searchRow: View): Int {
+        val fullWidth = searchRow.layoutParams?.width?.takeIf { it > 0 } ?: searchRow.width
+        if (fullWidth <= 0 || isSearching()) return fullWidth
+        val colorCircle = view("color_filter_container_view")
+        if (colorCircle == null || colorCircle.visibility != View.VISIBLE || colorCircle.alpha <= 0.05f) {
+            return fullWidth
+        }
+        val density = apps.resources.displayMetrics.density
+        val circleW = colorCircle.width.takeIf { it > 0 }
+            ?: colorCircle.measuredWidth.takeIf { it > 0 }
+            ?: (44f * density).toInt()
+        val gapPx = (12f * density).toInt()
+        return (fullWidth - circleW - gapPx).coerceAtLeast((120f * density).toInt())
+    }
+
+    private fun separateSearchBarAndColorCircle(searchRow: View, rowWidth: Int) {
+        if (rowWidth <= 0 || isSearching()) return
+        val colorCircle = view("color_filter_container_view") ?: return
+        if (colorCircle.visibility != View.VISIBLE || colorCircle.alpha <= 0.05f) return
+        val density = apps.resources.displayMetrics.density
+        val circleW = colorCircle.width.takeIf { it > 0 }
+            ?: colorCircle.measuredWidth.takeIf { it > 0 }
+            ?: (44f * density).toInt()
+        val gapPx = (12f * density).toInt()
+        val reservedRight = circleW + gapPx
+        val maxSearchRight = (rowWidth - reservedRight).coerceAtLeast((120f * density).toInt())
+
+        val searchBar = findCouiSearchBar(searchRow)
+        if (searchBar != null) {
+            val lp = searchBar.layoutParams as? ViewGroup.MarginLayoutParams
+            if (lp != null) {
+                val startMargin = lp.marginStart.coerceAtLeast(lp.leftMargin).coerceAtLeast(0)
+                val targetWidth = (maxSearchRight - startMargin).coerceAtLeast((100f * density).toInt())
+                if (lp.width != targetWidth || lp.marginEnd != reservedRight || lp.rightMargin != reservedRight) {
+                    lp.width = targetWidth
+                    lp.marginEnd = reservedRight
+                    lp.rightMargin = reservedRight
+                    searchBar.layoutParams = lp
+                }
+            }
+            if (searchBar.right > maxSearchRight && searchBar.left < maxSearchRight) {
+                searchBar.layout(searchBar.left, searchBar.top, maxSearchRight, searchBar.bottom)
+            }
+            runCatching {
+                val rect = ModernReflect.getObjectField(searchBar, "mBackgroundRect") as? Rect
+                if (rect != null && !rect.isEmpty && rect.right > maxSearchRight) {
+                    syncSearchBackground(searchBar, rect)
+                }
+            }
+        }
+    }
+
+    private fun findCouiSearchBar(root: View): View? {
+        if (root.javaClass.name == "com.coui.appcompat.searchview.COUISearchBar") return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val child = root.getChildAt(i) ?: continue
+                findCouiSearchBar(child)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun applyFullLayout() {
@@ -760,9 +850,9 @@ internal class LauncherCategoryPanel(
             params.marginEnd = 0
             search.layoutParams = params
             searchBackgroundBounds.setEmpty()
-            if (!isSearching()) {
-                runCatching { ModernReflect.callMethod(search, "resetColorFilter", false) }
-            }
+        }
+        if (rowWidth > 0) {
+            separateSearchBarAndColorCircle(search, rowWidth)
         }
         val insets = ViewCompat.getRootWindowInsets(apps)
         val status = insets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: (ModernReflect.getObjectField(apps, "mInsets") as Rect).top
@@ -927,6 +1017,7 @@ internal class LauncherCategoryPanel(
     fun openSearch(): Boolean {
         if (!::apps.isInitialized || disposed || !active) return false
         if (isSearching()) return false
+        ensureSearchAppsPopulated()
         val container = findSearchContainer() ?: return false
         return runCatching {
             modeScope.withDrawer {
@@ -967,13 +1058,9 @@ internal class LauncherCategoryPanel(
     }
 
     /**
-     * Root-Cause Fix for "Color Wheel Circle and Search Box Overlap" (`f_00.20s.jpg`):
-     * In ColorOS 17, `COUISearchBar.onLayout` computes `mBackgroundRect` across the full width of
-     * `search_container_all_apps`, or leaves insufficient space on the right where the circular
-     * color-wheel button (`color_filter_container_view`) sits!
-     * Here we check the position/width of `color_filter_container_view` and clamp the right edge
-     * of the search bar pill (`separatedBounds.right`) to leave a clean `12dp` separation gap
-     * between the search pill and the color wheel circle!
+     * Root-Cause Fix for "搜索框和色彩圆是重叠到一起了":
+     * Physically separates both the `COUISearchBar` view bounds AND the `drawer_search_container_bg`
+     * capsule bounds from `color_filter_container_view` with a strict `12dp` gap.
      */
     fun syncSearchBackground(searchBar: View, bounds: Rect) {
         if (!::apps.isInitialized || disposed || bounds.isEmpty) return
@@ -985,14 +1072,21 @@ internal class LauncherCategoryPanel(
 
         val separatedBounds = Rect(bounds)
         if (colorCircle != null && colorCircle.visibility == View.VISIBLE && colorCircle.alpha > 0.05f && !isSearching()) {
-            val rowW = searchRow?.width?.takeIf { it > 0 } ?: separatedBounds.right
+            val rowW = searchRow?.layoutParams?.width?.takeIf { it > 0 }
+                ?: searchRow?.width?.takeIf { it > 0 }
+                ?: separatedBounds.right
             val circleW = colorCircle.width.takeIf { it > 0 }
                 ?: colorCircle.measuredWidth.takeIf { it > 0 }
                 ?: (44f * density).toInt()
-            val circleLeft = if (colorCircle.left > 0) colorCircle.left else (rowW - circleW)
+            val circleLeft = if (colorCircle.left > 0 && colorCircle.left < rowW) colorCircle.left else (rowW - circleW)
             val maxRight = LauncherCategoryPageRules.searchBoxSeparatedRight(rowW, circleLeft, circleW, gapPx)
-            if (maxRight > separatedBounds.left + (80f * density).toInt() && separatedBounds.right > maxRight) {
-                separatedBounds.right = maxRight
+            if (maxRight > separatedBounds.left + (80f * density).toInt()) {
+                if (separatedBounds.right > maxRight) {
+                    separatedBounds.right = maxRight
+                }
+                if (searchBar.right > maxRight && searchBar.left < maxRight) {
+                    searchBar.layout(searchBar.left, searchBar.top, maxRight, searchBar.bottom)
+                }
             }
         }
 
