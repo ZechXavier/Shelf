@@ -50,6 +50,14 @@ class ShelfStatusProvider : ContentProvider() {
                     ?.apply()
                 return Bundle().apply { putBoolean("ok", true) }
             }
+            METHOD_GET_CONFIG -> {
+                val prefs = context?.getSharedPreferences(FeatureConfig.GROUP, Context.MODE_PRIVATE) ?: return null
+                return Bundle().apply {
+                    if (prefs.contains(FeatureConfig.KEY)) putBoolean(EXTRA_ENABLED, prefs.getBoolean(FeatureConfig.KEY, false))
+                    if (prefs.contains(FeatureConfig.KEY_FOLDER_THRESHOLD_MS)) putLong(EXTRA_THRESHOLD_MS,
+                        prefs.getLong(FeatureConfig.KEY_FOLDER_THRESHOLD_MS, FeatureConfig.DEFAULT_FOLDER_RETURN_THRESHOLD_MS))
+                }
+            }
             METHOD_QUERY -> {
                 return querySnapshotBundle()
             }
@@ -74,6 +82,7 @@ class ShelfStatusProvider : ContentProvider() {
         const val AUTHORITY = "dev.roy.applibrary.status"
         val CONTENT_URI: Uri = Uri.parse("content://$AUTHORITY")
         const val METHOD_REPORT = "report_hook_status"
+        const val METHOD_GET_CONFIG = "get_config"
         const val METHOD_QUERY = "query_hook_status"
 
         const val EXTRA_BINDER = "binder"
