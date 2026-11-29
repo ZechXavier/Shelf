@@ -430,30 +430,7 @@ internal object LauncherCategoryPageHooker {
 
             val appsClass = ModernReflect.findClass("com.android.launcher3.allapps.OplusLauncherAllAppsContainerView", loader)
             install(appsClass.getDeclaredMethod("resetToMainPageWhenSupportCategory")) { chain ->
-                if (isPanelView(chain.thisObject) || sessions.values.any { it.hasActivePanel }) null else chain.proceed()
-            }
-            // Prevent native state transitions from re-showing the "全部 | 分类" tab bar & "⋮" menu on the panel
-            // or switching the panel back to tab 0 ("全部")
-            for (m in appsClass.declaredMethods.filter { it.name == "updateCategoryTabVisibility" || it.name == "switchToTab" }) {
-                install(m) { chain ->
-                    val self = chain.thisObject as? View
-                    if (self != null && isPanelView(self)) {
-                        if (m.name == "switchToTab" && (chain.args.firstOrNull() as? Int) == 0) {
-                            return@install chain.proceed(arrayOf(1))
-                        }
-                        val res = api.panelModeScope.withDrawer { chain.proceed() }
-                        sessions.values.firstOrNull { it.isPanelView(self) }?.applyPanelLayout()
-                        return@install res
-                    }
-                    // If `self` is the NATIVE `drawer` while a standalone panel is active, block it from
-                    // taking over the screen on app return (fixes Screenshot 2438!)
-                    val ownerSession = sessions.values.firstOrNull { it.hasActivePanel && it.isNativeDrawerView(self) }
-                    if (ownerSession != null) {
-                        ownerSession.enforcePanelAndHideWorkspace()
-                        return@install null
-                    }
-                    chain.proceed()
-                }
+                if (isPanelView(chain.thisObject)) null else chain.proceed()
             }
             appsClass.declaredMethods.first { it.name == "getAppsList" }.let { method ->
                 install(method) { chain ->
@@ -585,32 +562,17 @@ internal object LauncherCategoryPageHooker {
             val onStartingActivity = generateSequence<Class<*>>(appsClass) { it.superclass }
                 .firstNotNullOf { type -> type.declaredMethods.singleOrNull { it.name == "onStartingActivity" && it.parameterCount == 1 } }
             install(onStartingActivity) { chain ->
-                val session = sessions.values.firstOrNull { it.hasActivePanel }
-                if (session == null) return@install chain.proceed()
+                if (!isActivePanelView(chain.thisObject)) return@install chain.proceed()
+                val session = sessions.values.firstOrNull { it.hasActivePanel && it.isPanelView(chain.thisObject as View) }
                 val clickedView = chain.getArg(0) as? View
-                runCatching { session.onStartingPanelActivity(clickedView) }
+                runCatching { session?.onStartingPanelActivity(clickedView) }
                     .onFailure { HookLog.w(TAG, "Category app return destination unavailable", it) }
                 val result = api.panelModeScope.withDrawer { chain.proceed() }
-                session.recordIconGeometry("launch", clickedView)
+                session?.recordIconGeometry("launch", clickedView)
                 result
             }
 
             val baseLauncher = ModernReflect.findClass("com.android.launcher3.Launcher", loader)
-            for (startMethod in generateSequence<Class<*>>(api.launcher) { it.superclass }
-                .takeWhile { baseLauncher.isAssignableFrom(it) }
-                .flatMap { it.declaredMethods.asSequence() }
-                .filter { it.name == "startActivitySafely" && it.parameterCount >= 1 && View::class.java.isAssignableFrom(it.parameterTypes[0]) }
-                .toList()) {
-                install(startMethod) { chain ->
-                    val session = sessions[chain.thisObject]
-                    if (session?.hasActivePanel == true) {
-                        val clickedView = chain.getArg(0) as? View
-                        runCatching { session.onStartingPanelActivity(clickedView) }
-                        return@install api.panelModeScope.withDrawer { chain.proceed() }
-                    }
-                    chain.proceed()
-                }
-            }
 
             val categoryFolder = ModernReflect.findClass("com.android.launcher3.allapps.categoryfolder.CategoryFolder", loader)
             install(categoryFolder.getDeclaredMethod("closeQuitAllApp", Boolean::class.javaPrimitiveType)) { chain ->
@@ -682,10 +644,7 @@ internal object LauncherCategoryPageHooker {
             // ROOT-CAUSE FIX 2: `getFirstMatchForAppClose` must synchronously lock the panel
             // surface visible, keep workspace offscreen, close the folder if threshold expired,
             // and return a guaranteed-attached, visible View on `apps`!
-            val appCloseTarget = ModernReflect.findClass("com.android.launcher.Launcher", loader)
-                .getDeclaredMethod("getFirstMatchForAppClose", Int::class.javaPrimitiveType,
-                    android.os.UserHandle::class.java, String::class.java)
-            check(!Modifier.isAbstract(appCloseTarget.modifiers)) { "App-close target must have an implementation" }
+            val appCloseTarget = api.launcher.declaredMethods.single { it.name == "getFirstMatchForAppClose" }
             if (!ModernHookRuntime.requireModule().deoptimize(appCloseTarget)) HookLog.w(TAG, "Category app close caller deoptimization unavailable")
             install(appCloseTarget) { chain ->
                 val session = sessions[chain.thisObject]
@@ -697,54 +656,29 @@ internal object LauncherCategoryPageHooker {
                 target
             }
 
-            // ROOT-CAUSE FIX 3: Prevent `OplusAllAppsTransitionController` from fading out `apps`
-            // (`setAlphas` / `setProgress(1.0f)` = closed state) when Quickstep thinks it's going to NORMAL!
             val nativeController = ModernReflect.findClass("com.android.launcher3.allapps.OplusAllAppsTransitionController", loader)
-            for (name in listOf("uninterested", "setState", "setStateWithAnimation", "setProgress", "setAlphas")) {
+            for (name in listOf("uninterested", "setState", "setStateWithAnimation")) {
                 for (method in nativeController.declaredMethods.filter { it.name == name && !it.isBridge }) {
-                    if (name == "setProgress" || name == "setAlphas") {
-                        runCatching { ModernHookRuntime.requireModule().deoptimize(method) }
-                    }
                     install(method) { chain ->
-                        // CRITICAL FIX for Screenshot 2438:
-                        // If a standalone panel is active, intercept BOTH `panel.controller` AND the native
-                        // `drawerController`! Previously, only `isPanelController` was intercepted, so when
-                        // `drawerController` was invoked during an app return transition, it made the NATIVE
-                        // `drawer` (with its "全部 | 分类" pill + "⋮" menu and empty category page) visible
-                        // right on top of / instead of our standalone `apps` panel!
+                        // Block native `drawerController` from waking up the native drawer while our panel is active
                         val activeForNativeDrawer = sessions.values.firstOrNull {
                             it.hasActivePanel && it.isNativeDrawerController(chain.thisObject)
                         }
                         if (activeForNativeDrawer != null) {
-                            activeForNativeDrawer.enforcePanelAndHideWorkspace()
                             return@install null
                         }
                         val session = sessions.values.firstOrNull { it.isPanelController(chain.thisObject) }
                             ?: return@install chain.proceed()
                         if (name == "setStateWithAnimation" && session.ownsGesture) return@install null
-                        if (session.shouldHoldPanelOnReturn && (name == "setState" || name == "setStateWithAnimation")) {
+                        if (session.retainsAppReturn && (name == "setState" || name == "setStateWithAnimation")) {
                             val arg0 = chain.args.firstOrNull()
                             if (arg0 === api.state("NORMAL")) {
                                 val args = chain.args.toTypedArray()
                                 args[0] = api.state("ALL_APPS")
                                 val res = api.panelModeScope.withDrawer { chain.proceed(args) }
-                                session.enforcePanelAndHideWorkspace()
+                                session.clampPanelVerticalShift()
                                 return@install res
                             }
-                        }
-                        if (session.shouldHoldPanelOnReturn && name == "setProgress" && chain.args.size == 1 && chain.args[0] is Float) {
-                            // CRITICAL ROOT-CAUSE FIX for `2449.jpg` (missing blur) and `2450.jpg` (half-icon Y offset):
-                            // In AllAppsTransitionController, progress=0f is ALL_APPS (0px Y-shift, 100% blur),
-                            // whereas progress=1f is NORMAL (shifted down by mShiftRange, 0% blur).
-                            // Force progress=0f during app return so the panel never shifts vertically and wallpaper blur never drops!
-                            val res = api.panelModeScope.withDrawer { chain.proceed(arrayOf(0f)) }
-                            session.enforcePanelAndHideWorkspace()
-                            return@install res
-                        }
-                        if (session.shouldHoldPanelOnReturn && name == "setAlphas") {
-                            val res = api.panelModeScope.withDrawer { chain.proceed() }
-                            session.enforcePanelAndHideWorkspace()
-                            return@install res
                         }
                         val res = api.panelModeScope.withDrawer { chain.proceed() }
                         session.clampPanelVerticalShift()
@@ -1066,11 +1000,18 @@ internal object LauncherCategoryPageHooker {
          * as long as the user was inside the App Library when leaving Launcher, returning
          * to Launcher MUST stay in the App Library (`ALL_APPS`).
          */
-        val shouldHoldPanelOnReturn: Boolean
-            get() = hasActivePanel && openedFromEdge && direction != Direction.Exit && !changingState
-
+        /**
+         * MUST only be true when an app was actually launched from the panel (`launchedFromPanel == true`)!
+         * Making this true when `launchedFromPanel == false` caused `StateManager`, `isBackToAllApps`, and
+         * `goToState` to fight normal in-panel operations (folder open, search, home exit)!
+         */
         val retainsAppReturn: Boolean
-            get() = shouldHoldPanelOnReturn
+            get() = LauncherCategoryPageRules.retainAppReturn(
+                hasActivePanel, openedFromEdge, launchedFromPanel, changingState || direction != null,
+            )
+
+        val shouldHoldPanelOnReturn: Boolean
+            get() = retainsAppReturn
 
         fun shouldForceAllAppsDestination(targetState: Any?): Boolean =
             targetState === normal && shouldHoldPanelOnReturn
@@ -1082,14 +1023,7 @@ internal object LauncherCategoryPageHooker {
          * during app close transitions (fixes Screenshots 2435 & 2436).
          */
         fun enforcePanelAndHideWorkspace() {
-            if (!hasActivePanel || !openedFromEdge || direction == Direction.Exit) return
-            val w = workspace.width.toFloat().takeIf { it > 0f } ?: viewport.takeIf { it > 0f } ?: 1080f
-            workspace.translationX = -w
-            workspace.alpha = 0f
-            for (extra in desktopExtras) {
-                extra.translationX = -w
-                extra.alpha = 0f
-            }
+            if (!hasActivePanel || !openedFromEdge || direction != null) return
             val keepFolder = returningFolder?.takeIf { isFolderWithinReturnWindow(it) }
             panel?.lockPanelSurfaceVisible(keepExpandedFolder = keepFolder)
         }
@@ -1102,28 +1036,9 @@ internal object LauncherCategoryPageHooker {
          * cleanly and arm `launchedFromPanel = true`.
          */
         fun onLauncherPaused() {
-            if (direction == Direction.Enter && animator != null) {
-                val running = animator
-                animator = null
-                running?.removeAllListeners()
-                running?.removeAllUpdateListeners()
-                running?.cancel()
-                runCatching { finish(Direction.Enter, true) }
-            } else if (direction == Direction.Exit && animator != null) {
-                val running = animator
-                animator = null
-                running?.removeAllListeners()
-                running?.removeAllUpdateListeners()
-                running?.cancel()
-                runCatching { finish(Direction.Exit, settlingComplete) }
-            }
-            if (hasActivePanel && openedFromEdge) {
-                if (!launchedFromPanel) {
-                    launchedFromPanel = true
-                    if (launchElapsedMs < 0L) launchElapsedMs = SystemClock.elapsedRealtime()
-                }
-                ModernReflect.callMethod(manager, "setRestState", allApps)
-                enforcePanelAndHideWorkspace()
+            // If a swipe animation was mid-flight when Launcher paused, abort it cleanly to its target state.
+            if (direction != null || animator != null) {
+                abort(restoreState = true, closeLibrary = false)
             }
         }
 
@@ -1229,17 +1144,13 @@ internal object LauncherCategoryPageHooker {
                     if (launchedFromPanel && hasActivePanel && api.getState.invoke(manager) === allApps &&
                         api.isPanelTouch(activity)
                     ) {
-                        returnCompletedCount++
-                        if (returnCompletedCount >= 2) {
-                            launchedFromPanel = false
-                            returningFolder = null
-                            returningFolderIcon = null
-                            launchedIconView = null
-                            launchedAppTag = null
-                            panel?.inAppReturnTransition = false
-                            returnCompletedCount = 0
-                            HookLog.d(TAG, "Category app return disarmed after confirmed user touch")
-                        }
+                        launchedFromPanel = false
+                        returningFolder = null
+                        returningFolderIcon = null
+                        launchedIconView = null
+                        launchedAppTag = null
+                        panel?.inAppReturnTransition = false
+                        HookLog.d(TAG, "Category app return released by panel touch")
                     }
                     releaseTracker()
                     startingFraction = 0f
