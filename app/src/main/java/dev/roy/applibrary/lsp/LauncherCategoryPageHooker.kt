@@ -730,10 +730,7 @@ internal object LauncherCategoryPageHooker {
             // ROOT-CAUSE FIX 2: `getFirstMatchForAppClose` must synchronously lock the panel
             // surface visible, keep workspace offscreen, close the folder if threshold expired,
             // and return a guaranteed-attached, visible View on `apps`!
-            val appCloseTarget = ModernReflect.findClass("com.android.launcher.Launcher", loader)
-                .getDeclaredMethod("getFirstMatchForAppClose", Int::class.javaPrimitiveType,
-                    android.os.UserHandle::class.java, String::class.java)
-            check(!Modifier.isAbstract(appCloseTarget.modifiers)) { "App-close target must have an implementation" }
+            val appCloseTarget = api.launcher.declaredMethods.single { it.name == "getFirstMatchForAppClose" }
             if (!ModernHookRuntime.requireModule().deoptimize(appCloseTarget)) HookLog.w(TAG, "Category app close caller deoptimization unavailable")
             install(appCloseTarget) { chain ->
                 val session = sessions[chain.thisObject]
@@ -827,8 +824,8 @@ internal object LauncherCategoryPageHooker {
             install(searchBase.declaredMethods.single { it.name == "onSearchResult" }) { chain ->
                 if (!isActivePanelView(chain.thisObject)) return@install chain.proceed()
                 val result = api.panelModeScope.withDrawer { chain.proceed() }
-                val matched = (chain.args.getOrNull(1) as? List<*>)?.size
-                HookLog.d(TAG, "Category search results: matches=${matched ?: "unknown"}")
+                val matched = (chain.getArg(0) as? List<*>)?.size ?: 0
+                HookLog.d(TAG, "Category search results: matches=$matched")
                 result
             }
             val searchLists = ModernReflect.findClass("com.android.launcher3.allapps.search.SearchListUtils", loader)
@@ -952,7 +949,7 @@ internal object LauncherCategoryPageHooker {
                     else chain.proceed()
                 }
             }
-            HookLog.i(TAG, "Rightmost category page hooks installed (v2.6.0)")
+            HookLog.i(TAG, "Rightmost category page hooks installed (v2.6.1)")
         }.onFailure {
             ModernHookRegistry.unhookPrefix("$TAG:")
             HookLog.w(TAG, "Rightmost category page hooks unavailable", it)
@@ -1048,7 +1045,7 @@ internal object LauncherCategoryPageHooker {
                     try {
                         if (HotReloadLifecycle.isRetiring) return@execute
                         runCatching {
-                            panelModeScope.withDrawer {
+                            api.panelModeScope.withDrawer {
                                 ModernReflect.callStaticMethod(palette, "parseAllColorDatas")
                             }
                             HookLog.d(TAG, "Standard palette ready=${ModernReflect.callStaticMethod(palette, "loadFinished")}")
@@ -1148,8 +1145,7 @@ internal object LauncherCategoryPageHooker {
         private var animator: ValueAnimator? = null
         private var snapshots = emptyList<ViewState>()
         private var normalSurfaces = emptyList<ViewState>()
-        var openedFromEdge = false
-            private set
+        private var openedFromEdge = false
         private var fraction = 0f
         private var viewport = 0f
         private var changingState = false

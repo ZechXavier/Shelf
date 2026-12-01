@@ -35,7 +35,7 @@ class ShelfStatusProvider : ContentProvider() {
                     val binder = extras.getBinder(EXTRA_HEARTBEAT_BINDER)
                     synchronized(lock) {
                         lastStatus = status
-                        lastDetail = detail.orEmpty()
+                        lastDetail = detail
                         lastTime = time
                         lastPid = pid
                         lastActiveEnabled = activeEnabled
@@ -169,7 +169,8 @@ class ShelfStatusProvider : ContentProvider() {
         }
 
         fun readAllLogsText(): String = synchronized(logLock) {
-            if (logRing.isEmpty()) "" else logRing.joinToString("\n")
+            if (logRing.isEmpty()) "" else logRing.joinToString("
+")
         }
 
         fun clearLogsInternal() {

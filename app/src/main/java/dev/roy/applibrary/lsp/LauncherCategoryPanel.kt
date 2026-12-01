@@ -854,9 +854,23 @@ internal class LauncherCategoryPanel(
             }
         }
         val bg = view("drawer_search_container_bg")
-        if (bg != null && bg.right > maxSearchRight && bg.left < maxSearchRight) {
-            ModernReflect.callMethod(apps, "setSearchbgBounds", bg.left, bg.top, maxSearchRight, bg.bottom, bg)
-            bg.invalidateOutline()
+        if (bg != null) {
+            val bgLp = bg.layoutParams as? ViewGroup.MarginLayoutParams
+            if (bgLp != null) {
+                val startMargin = bgLp.marginStart.coerceAtLeast(bgLp.leftMargin).coerceAtLeast(0)
+                val targetWidth = (maxSearchRight - startMargin).coerceAtLeast((100f * density).toInt())
+                if (bgLp.width != targetWidth || bgLp.marginEnd != reservedRight || bgLp.rightMargin != reservedRight) {
+                    bgLp.width = targetWidth
+                    bgLp.marginEnd = reservedRight
+                    bgLp.rightMargin = reservedRight
+                    bg.layoutParams = bgLp
+                }
+            }
+            if (bg.right > maxSearchRight && bg.left < maxSearchRight) {
+                bg.layout(bg.left, bg.top, maxSearchRight, bg.bottom)
+                bg.invalidateOutline()
+                bg.invalidate()
+            }
         }
     }
 
@@ -1154,17 +1168,14 @@ internal class LauncherCategoryPanel(
         if (searchBackgroundBounds == separatedBounds) return
         searchBackgroundBounds.set(separatedBounds)
         bounds.set(separatedBounds)
-        (ModernReflect.getObjectField(searchBar, "mBackgroundRect") as Rect).set(separatedBounds)
-        ModernReflect.callMethod(
-            apps,
-            "setSearchbgBounds",
-            separatedBounds.left,
-            separatedBounds.top,
-            separatedBounds.right,
-            separatedBounds.bottom,
-            background,
-        )
+        runCatching { (ModernReflect.getObjectField(searchBar, "mBackgroundRect") as? Rect)?.set(separatedBounds) }
+        if (background.left != separatedBounds.left || background.top != separatedBounds.top ||
+            background.right != separatedBounds.right || background.bottom != separatedBounds.bottom
+        ) {
+            background.layout(separatedBounds.left, separatedBounds.top, separatedBounds.right, separatedBounds.bottom)
+        }
         background.invalidateOutline()
+        background.invalidate()
     }
 
     fun prepareIconReturn(folder: ViewGroup? = null) {
