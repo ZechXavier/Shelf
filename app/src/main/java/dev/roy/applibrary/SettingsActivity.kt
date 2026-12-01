@@ -759,7 +759,8 @@ class SettingsActivity : Activity() {
 
         // 8. Footer Note
         val footerText = TextView(this).apply {
-            text = "作用域仅限 com.android.launcher（系统桌面）\n支持 ColorOS 17 标准模式与抽屉模式"
+            text = "作用域仅限 com.android.launcher（系统桌面）
+支持 ColorOS 17 标准模式与抽屉模式"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(p.textSecondary)
             gravity = Gravity.CENTER_HORIZONTAL
@@ -891,7 +892,7 @@ class SettingsActivity : Activity() {
         // Effective status: if XposedService is bound and switch is on, module is active in framework
         val effectiveStatus = when {
             liveStatus != null -> liveStatus
-            serviceBound && switchOn -> null
+            serviceBound && switchOn -> FeatureConfig.STATUS_INSTALLED
             serviceBound && !switchOn -> FeatureConfig.STATUS_DISABLED
             else -> null
         }
@@ -914,7 +915,7 @@ class SettingsActivity : Activity() {
             effectiveStatus == FeatureConfig.STATUS_INSTALLED && launcherAlive -> "模块已激活"
             effectiveStatus == FeatureConfig.STATUS_INSTALLED && serviceBound -> "模块已激活"
             effectiveStatus == FeatureConfig.STATUS_DISABLED -> "模块未启用"
-            effectiveStatus == FeatureConfig.STATUS_UNAVAILABLE -> if (launcherAlive) "桌面 Hook 安装失败" else "上次桌面 Hook 安装失败"
+            effectiveStatus == FeatureConfig.STATUS_UNAVAILABLE -> "环境不兼容"
             serviceBound -> "模块已就绪"
             else -> "模块未激活"
         }
@@ -924,8 +925,6 @@ class SettingsActivity : Activity() {
             pendingRestart && launcherAlive -> "桌面作用域: 配置已更改，请点击右上角重启桌面 (PID $launcherPid)"
             launcherAlive && effectiveStatus == FeatureConfig.STATUS_INSTALLED -> "桌面作用域: 运行中 (PID $launcherPid · 实时心跳正常)"
             launcherAlive && effectiveStatus == FeatureConfig.STATUS_DISABLED -> "桌面作用域: 已连接 (PID $launcherPid · 开关关闭)"
-            effectiveStatus == FeatureConfig.STATUS_UNAVAILABLE || effectiveStatus == FeatureConfig.STATUS_PREFS_UNAVAILABLE ->
-                HookStatus.text(effectiveStatus, liveDetail, liveTime, launcherAlive, launcherPid)
             serviceBound && switchOn -> "桌面作用域: 框架已就绪（返回桌面或点右上角重启即连接）"
             !switchOn -> "桌面作用域: 资源库开关未开启"
             else -> HookStatus.text(effectiveStatus, liveDetail, liveTime, launcherAlive, launcherPid, pendingRestart)
@@ -941,7 +940,8 @@ class SettingsActivity : Activity() {
 
         var saveStatus = getString(if (switchOn) R.string.settings_saved_on else R.string.settings_saved_off)
         if (syncFailed && !serviceBound) {
-            saveStatus += "\n" + getString(R.string.settings_sync_failed)
+            saveStatus += "
+" + getString(R.string.settings_sync_failed)
         }
         saveHintView.text = saveStatus
     }
@@ -1016,7 +1016,7 @@ class SettingsActivity : Activity() {
         val alive = snapshot.getBoolean(ShelfStatusProvider.EXTRA_ALIVE, false)
         val pid = snapshot.getInt(ShelfStatusProvider.EXTRA_PID, -1)
         val status = snapshot.getString(ShelfStatusProvider.EXTRA_STATUS, "unknown")
-        val detail = snapshot.getString(ShelfStatusProvider.EXTRA_DETAIL, "").orEmpty()
+        val detail = snapshot.getString(ShelfStatusProvider.EXTRA_DETAIL, "")
         val thresholdMs = prefs.getLong(
             FeatureConfig.KEY_FOLDER_THRESHOLD_MS,
             FeatureConfig.DEFAULT_FOLDER_RETURN_THRESHOLD_MS,

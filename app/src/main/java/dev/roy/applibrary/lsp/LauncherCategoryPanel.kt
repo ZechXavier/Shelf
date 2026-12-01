@@ -68,6 +68,10 @@ internal class LauncherCategoryPanel(
     var inAppReturnTransition = false
 
     @Volatile
+    var overviewHidden = false
+        private set
+
+    @Volatile
     private var lastHealthyDrawerApps: Array<*> = emptyArray<Any>()
 
     @Volatile
@@ -201,11 +205,14 @@ internal class LauncherCategoryPanel(
         drawerListeners.forEach { listeners().remove(it) }
         panelListeners.forEach { if (listeners().none { listener -> listener === it }) listeners().add(it) }
         remapHandlers(ModernReflect.getObjectField(manager, "mStateHandlers"))
+        overviewHidden = false
         drawer.visibility = View.INVISIBLE
         apps.visibility = View.VISIBLE
         apps.alpha = 1f
         apps.translationY = 0f
         ensureCategories()
+        runCatching { modeScope.withDrawer { ModernReflect.callMethod(controller, "initColorFilter", 0f) } }
+        applyLayout()
         topBlur?.warmUpBlur()
     }
 
@@ -236,6 +243,36 @@ internal class LauncherCategoryPanel(
         return null
     }
 
+    /**
+     * Hides or reveals the App Library panel content during a live Recents (`Overview`) gesture
+     * while keeping `panel.active == true`, `workspace` parked offscreen, and `DepthController`
+     * wallpaper blur locked at 100%!
+     */
+    fun setOverviewHidden(hidden: Boolean, keepExpandedFolder: ViewGroup? = null) {
+        if (!active || !::apps.isInitialized || disposed) return
+        overviewHidden = hidden
+        if (hidden) {
+            // While dragging up into Recents or resting in Overview, hide open folders and panel cards
+            // so RecentsView sits over a pure 100% blurred wallpaper with zero overlapping cards.
+            findOpenPanelFolder()?.let { folder ->
+                if (folder !== keepExpandedFolder) {
+                    folder.visibility = View.INVISIBLE
+                    folder.alpha = 0f
+                }
+            }
+            apps.alpha = 0f
+            apps.visibility = View.INVISIBLE
+        } else {
+            apps.visibility = View.VISIBLE
+            apps.alpha = 1f
+            keepExpandedFolder?.takeIf { it.parent != null }?.let { folder ->
+                folder.visibility = View.VISIBLE
+                folder.alpha = 1f
+            }
+            lockPanelSurfaceVisible(keepExpandedFolder = keepExpandedFolder)
+        }
+    }
+
     fun lockPanelSurfaceVisible(keepExpandedFolder: ViewGroup? = null) {
         if (!active || !::apps.isInitialized || disposed || lockingSurface) return
         lockingSurface = true
@@ -249,6 +286,11 @@ internal class LauncherCategoryPanel(
             runCatching { ModernReflect.setObjectField(controller, "mProgress", 0f) }
 
             if (drawer.visibility != View.INVISIBLE) drawer.visibility = View.INVISIBLE
+            if (overviewHidden) {
+                if (apps.alpha != 0f) apps.alpha = 0f
+                if (apps.visibility != View.INVISIBLE) apps.visibility = View.INVISIBLE
+                return
+            }
             if (apps.visibility != View.VISIBLE) apps.visibility = View.VISIBLE
             if (apps.alpha != 1f) apps.alpha = 1f
             if (apps.translationX != 0f) apps.translationX = 0f
@@ -303,6 +345,7 @@ internal class LauncherCategoryPanel(
     fun deactivate() {
         if (!active) return
         inAppReturnTransition = false
+        overviewHidden = false
         finishClosingFolders(force = true)
         ModernReflect.setObjectField(activity, "mAppsView", drawer)
         ModernReflect.setObjectField(activity, "mAllAppsController", drawerController)
@@ -318,8 +361,9 @@ internal class LauncherCategoryPanel(
         apps.translationX = 0f
         apps.translationY = 0f
         drawer.alpha = 1f
-        drawer.visibility = drawerVisibility
+        drawer.visibility = View.INVISIBLE
         remapHandlers(ModernReflect.getObjectField(manager, "mStateHandlers"))
+        runCatching { ModernReflect.callMethod(manager, "setRestState", ModernReflect.callMethod(manager, "getState")) }
         runCatching { ensureHealthyNativeDrawer() }
     }
 
@@ -732,9 +776,9 @@ internal class LauncherCategoryPanel(
     }
 
     fun prepareHorizontalEntry() {
+        modeScope.withDrawer { ModernReflect.callMethod(controller, "initColorFilter", 0f) }
         applyLayout()
         topBlur?.warmUpBlur()
-        modeScope.withDrawer { ModernReflect.callMethod(controller, "initColorFilter", 0f) }
     }
 
     fun clampVerticalTransforms() {
@@ -746,34 +790,42 @@ internal class LauncherCategoryPanel(
         view("search_container_all_apps")?.let { if (it.translationY != 0f) it.translationY = 0f }
     }
 
+    private fun resolveColorCircleDiameter(): Int {
+        val density = apps.resources.displayMetrics.density
+        val colorCircle = view("color_filter_container_view")
+        return maxOf(
+            colorCircle?.width ?: 0,
+            colorCircle?.measuredWidth ?: 0,
+            colorCircle?.layoutParams?.width ?: 0,
+            dimension("all_apps_search_content_height"),
+            view("drawer_search_container_bg")?.measuredHeight ?: 0,
+            (40f * density).toInt(),
+        )
+    }
+
     /**
      * Returns the effective width available for the search bar box inside `search_container_all_apps`
-     * when the circular color-wheel button (`color_filter_container_view`) is visible on the right.
+     * when the circular color-wheel button (`color_filter_container_view`) is present on the right.
+     * IMPORTANT: Never gate on `colorCircle.alpha > 0.05f` or `colorCircle.visibility == VISIBLE`,
+     * because `applyLayout()` and `COUISearchBar.onLayout` run during `prepare()` BEFORE `initColorFilter(0f)`
+     * sets `colorCircle.alpha = 1f`!
      */
     fun effectiveSearchBoxWidth(searchRow: View): Int {
         val fullWidth = searchRow.layoutParams?.width?.takeIf { it > 0 } ?: searchRow.width
         if (fullWidth <= 0 || isSearching()) return fullWidth
-        val colorCircle = view("color_filter_container_view")
-        if (colorCircle == null || colorCircle.visibility != View.VISIBLE || colorCircle.alpha <= 0.05f) {
-            return fullWidth
-        }
+        val colorCircle = view("color_filter_container_view") ?: return fullWidth
         val density = apps.resources.displayMetrics.density
-        val circleW = colorCircle.width.takeIf { it > 0 }
-            ?: colorCircle.measuredWidth.takeIf { it > 0 }
-            ?: (44f * density).toInt()
-        val gapPx = (12f * density).toInt()
+        val circleW = resolveColorCircleDiameter()
+        val gapPx = (14f * density).toInt()
         return (fullWidth - circleW - gapPx).coerceAtLeast((120f * density).toInt())
     }
 
     private fun separateSearchBarAndColorCircle(searchRow: View, rowWidth: Int) {
         if (rowWidth <= 0 || isSearching()) return
         val colorCircle = view("color_filter_container_view") ?: return
-        if (colorCircle.visibility != View.VISIBLE || colorCircle.alpha <= 0.05f) return
         val density = apps.resources.displayMetrics.density
-        val circleW = colorCircle.width.takeIf { it > 0 }
-            ?: colorCircle.measuredWidth.takeIf { it > 0 }
-            ?: (44f * density).toInt()
-        val gapPx = (12f * density).toInt()
+        val circleW = resolveColorCircleDiameter()
+        val gapPx = (14f * density).toInt()
         val reservedRight = circleW + gapPx
         val maxSearchRight = (rowWidth - reservedRight).coerceAtLeast((120f * density).toInt())
 
@@ -795,10 +847,16 @@ internal class LauncherCategoryPanel(
             }
             runCatching {
                 val rect = ModernReflect.getObjectField(searchBar, "mBackgroundRect") as? Rect
-                if (rect != null && !rect.isEmpty && rect.right > maxSearchRight) {
+                if (rect != null && !rect.isEmpty) {
+                    searchBackgroundBounds.setEmpty()
                     syncSearchBackground(searchBar, rect)
                 }
             }
+        }
+        val bg = view("drawer_search_container_bg")
+        if (bg != null && bg.right > maxSearchRight && bg.left < maxSearchRight) {
+            ModernReflect.callMethod(apps, "setSearchbgBounds", bg.left, bg.top, maxSearchRight, bg.bottom, bg)
+            bg.invalidateOutline()
         }
     }
 
@@ -1068,17 +1126,20 @@ internal class LauncherCategoryPanel(
         val searchRow = view("search_container_all_apps")
         val colorCircle = view("color_filter_container_view")
         val density = apps.resources.displayMetrics.density
-        val gapPx = (12f * density).toInt()
+        val gapPx = (14f * density).toInt()
 
         val separatedBounds = Rect(bounds)
-        if (colorCircle != null && colorCircle.visibility == View.VISIBLE && colorCircle.alpha > 0.05f && !isSearching()) {
+        if (colorCircle != null && !isSearching()) {
             val rowW = searchRow?.layoutParams?.width?.takeIf { it > 0 }
                 ?: searchRow?.width?.takeIf { it > 0 }
+                ?: LauncherCategoryPageRules.searchRowWidth(apps.width, dimension("category_folder_padding_start")).takeIf { it > 0 }
                 ?: separatedBounds.right
-            val circleW = colorCircle.width.takeIf { it > 0 }
-                ?: colorCircle.measuredWidth.takeIf { it > 0 }
-                ?: (44f * density).toInt()
-            val circleLeft = if (colorCircle.left > 0 && colorCircle.left < rowW) colorCircle.left else (rowW - circleW)
+            val circleW = resolveColorCircleDiameter()
+            val circleLeft = if (colorCircle.left > 0 && colorCircle.left < rowW) {
+                minOf(colorCircle.left, rowW - circleW)
+            } else {
+                (rowW - circleW)
+            }
             val maxRight = LauncherCategoryPageRules.searchBoxSeparatedRight(rowW, circleLeft, circleW, gapPx)
             if (maxRight > separatedBounds.left + (80f * density).toInt()) {
                 if (separatedBounds.right > maxRight) {
@@ -1107,6 +1168,7 @@ internal class LauncherCategoryPanel(
     }
 
     fun prepareIconReturn(folder: ViewGroup? = null) {
+        overviewHidden = false
         clampVerticalTransforms()
         lockPanelSurfaceVisible(keepExpandedFolder = folder)
         if (layoutDirty) applyLayout()
