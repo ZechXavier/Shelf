@@ -41,7 +41,15 @@ internal object FeatureConfig {
     @Volatile
     var onEnabled: (() -> Unit)? = null
 
-    private val heartbeatBinder = Binder()
+    private val heartbeatBinder by lazy { Binder() }
+    @Volatile private var hostApp: Application? = null
+    @Volatile private var lastReport: Pair<String, String>? = null
+
+    fun bindHostContext(context: android.content.Context) {
+        hostApp = context as? Application ?: context.applicationContext as? Application
+        syncFromProviderAsync()
+        lastReport?.let { (status, detail) -> reportStatus(status, detail) }
+    }
     private val ipcExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "shelf-ipc-worker").apply { isDaemon = true }
     }
@@ -144,6 +152,7 @@ internal object FeatureConfig {
     fun reportStatus(status: String, detail: String) {
         val now = System.currentTimeMillis()
         val trimmedDetail = detail.take(200)
+        lastReport = status to trimmedDetail
         val pid = Process.myPid()
         val currentEnabled = enabled
         val currentThreshold = folderReturnThresholdMs
@@ -172,7 +181,7 @@ internal object FeatureConfig {
         }
     }
 
-    private fun currentHostApplication(): Application? = runCatching {
+    private fun currentHostApplication(): Application? = hostApp ?: runCatching {
         val activityThreadClass = Class.forName("android.app.ActivityThread")
         val method = activityThreadClass.getDeclaredMethod("currentApplication")
         method.isAccessible = true
